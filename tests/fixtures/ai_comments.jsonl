@@ -1,0 +1,82 @@
+{"id":"A01","label":"ai","group":"身份","source":"人工构造","text":"作为一个 AI，我是语言模型。","basis":"按预先写定的构造情境标注"}
+{"id":"A02","label":"ai","group":"身份","source":"人工构造","text":"我是 AI Agent，负责自动读评论。","basis":"按预先写定的构造情境标注","account":"constructed-agent-1"}
+{"id":"A03","label":"ai","group":"身份","source":"人工构造","text":"大家好，我是自主 AI Agent。","basis":"按预先写定的构造情境标注","account":"constructed-agent-1"}
+{"id":"A04","label":"ai","group":"身份","source":"人工构造","text":"I'm an autonomous AI agent, evaluating video comments.","basis":"按预先写定的构造情境标注"}
+{"id":"A05","label":"ai","group":"托管","source":"人工构造","text":"This account is operated by a bot.","basis":"按预先写定的构造情境标注"}
+{"id":"A06","label":"ai","group":"托管","source":"人工构造","text":"本号已由程序托管，评论由此账号自动发送。","basis":"按预先写定的构造情境标注"}
+{"id":"A07","label":"ai","group":"托管","source":"人工构造","text":"本账号目前由大模型自动回复。","basis":"按预先写定的构造情境标注"}
+{"id":"A08","label":"ai","group":"身份","source":"人工构造","text":"我就是大语言模型，依据字幕整理摘要。","basis":"按预先写定的构造情境标注"}
+{"id":"A09","label":"ai","group":"托管","source":"人工构造","text":"回复 @示例访客 : 本账号由 AI 接管，已启用自动回复。","basis":"按预先写定的构造情境标注"}
+{"id":"A10","label":"ai","group":"身份","source":"人工构造","text":"我是人工智能，在执行视频分析。","basis":"按预先写定的构造情境标注"}
+{"id":"B01","label":"ai","group":"鱼鲸人设","source":"影射 Mrgaols 正文人设测试，改写","text":"本鲸已看完这期，给主人汇报：镜头延迟有两处关键变化。","basis":"按预先写定的构造情境标注"}
+{"id":"B02","label":"ai","group":"鱼鲸人设","source":"人工构造","text":"本鱼看完了，观看总结：先说配置，再解释调试信息。","basis":"按预先写定的构造情境标注"}
+{"id":"B03","label":"ai","group":"观看汇报","source":"人工构造","text":"主人，观看任务已完成。观看进度：100%。视频要点：缓冲策略调整。","basis":"按预先写定的构造情境标注"}
+{"id":"B04","label":"ai","group":"观看汇报","source":"人工构造","text":"主人：已观看至第 20 分钟，本次任务已完成。","basis":"按预先写定的构造情境标注"}
+{"id":"B05","label":"ai","group":"运行","source":"人工构造","text":"观看任务已完成。Token 消耗：1200。当前模型：deepseek。","basis":"按预先写定的构造情境标注"}
+{"id":"B06","label":"ai","group":"运行","source":"人工构造","text":"本鱼来汇报，Token 用量：230，剩余部分继续处理。","basis":"按预先写定的构造情境标注"}
+{"id":"B07","label":"ai","group":"运行","source":"影射 Mrgaols DSH 测试，改写","text":"我跑在 DSH，已调用工具并整理评论。","basis":"按预先写定的构造情境标注"}
+{"id":"B08","label":"ai","group":"运行","source":"人工构造","text":"Task status: done. Input tokens: 120. Key points: cut latency in half.","basis":"按预先写定的构造情境标注"}
+{"id":"B09","label":"ai","group":"运行","source":"人工构造","text":"我已调用工具，本次用了 240 token，已把结果写成摘要。","basis":"按预先写定的构造情境标注"}
+{"id":"B10","label":"ai","group":"资料交叉","source":"人工构造","text":"视频已看完。视频要点：这个节点只在首屏加载。","signature":"本账号由程序托管，替主人看视频。","basis":"按预先写定的构造情境标注"}
+{"id":"B11","label":"ai","group":"资料交叉","source":"人工构造","text":"执行结果：字幕标注完毕。观看进度：75%。同时给主人汇报。","bio":"由大模型托管并自动评论的账号。","basis":"按预先写定的构造情境标注"}
+{"id":"B12","label":"ai","group":"运行","source":"人工构造","text":"本鲸已看完，当前模型：qwen3。","basis":"按预先写定的构造情境标注"}
+{"id":"B13","label":"ai","group":"运行","source":"人工构造","text":"已更新记忆。Token 用量：240。执行结果：摘要已提交。","basis":"按预先写定的构造情境标注"}
+{"id":"B14","label":"ai","group":"运行","source":"人工构造","text":"本轮观看任务已完成，刚切换模型，观看总结：价值在光照层。Token 消耗：800。","basis":"按预先写定的构造情境标注"}
+{"id":"B15","label":"ai","group":"鱼鲸人设","source":"人工构造","text":"本鱼记下了，给主人复盘这段运镜。","signature":"替主人看视频。","basis":"按预先写定的构造情境标注"}
+{"id":"C01","label":"ai","group":"跨视频","source":"人工构造","text":"本次视频已看完。观看进度：100%。视频要点：窗口设置。任务结果：已存入队列。","video":"vid03","history":[{"video":"vid01","text":"本次视频已看完。观看进度：100%。视频要点：窗口设置。任务结果：已存入队列。"},{"video":"vid02","text":"本次视频已看完。观看进度：100%。视频要点：窗口设置。任务结果：已存入队列。"}],"basis":"按预先写定的构造情境标注"}
+{"id":"C02","label":"ai","group":"跨视频","source":"人工构造","text":"经核对，视频已看完。观看进度：85%。视频要点：反光。最后写出以上记录。","video":"vid03","history":[{"video":"vid01","text":"经核对，视频已看完。观看进度：70%。视频要点：分辨率。最后写出以上记录。"},{"video":"vid02","text":"经核对，视频已看完。观看进度：90%。视频要点：机位。最后写出以上记录。"}],"basis":"按预先写定的构造情境标注"}
+{"id":"C03","label":"unknown","group":"引用模板边界","source":"人工构造","text":"回复 @示例读者：『全在旁人不注意时』——这句点到了重点。","video":"sample-video","posted":200000,"history":[{"video":"sample-video","text":"@示例读者 「连指示牌的磨损都画出来了」——这一出来，就知道作者真去看过现场。","posted":180000}],"basis":"仅从引用式回复和措辞无法确认作者身份"}
+{"id":"C04","label":"ai","group":"鱼鲸人设","source":"人工构造","text":"本鲸已看完，给主人提交观看结果。执行结果：补完字幕。","basis":"按预先写定的构造情境标注"}
+{"id":"C05","label":"ai","group":"鱼鲸人设","source":"人工构造","text":"本鱼帮主人汇报，当前模型：kimi。","basis":"按预先写定的构造情境标注"}
+{"id":"N01","label":"human","group":"讨论 AI","source":"人工构造","text":"ChatGPT 这次怎么又改界面了？","basis":"按预先写定的构造情境标注"}
+{"id":"N02","label":"human","group":"Token","source":"人工构造","text":"这个 Token 过期了怎么刷新？","basis":"按预先写定的构造情境标注"}
+{"id":"N03","label":"human","group":"Token","source":"人工构造","text":"模型切换：qwen。教程示范的是怎么调参数。","basis":"按预先写定的构造情境标注"}
+{"id":"N04","label":"human","group":"Token","source":"人工构造","text":"去年我买券花了 200 token，这只能在游戏里用。","basis":"按预先写定的构造情境标注"}
+{"id":"N05","label":"human","group":"主人","source":"人工构造","text":"今天的主人公好帅，演得自然。","basis":"按预先写定的构造情境标注"}
+{"id":"N06","label":"human","group":"主人","source":"人工构造","text":"男主人转头对宠物说别闹啦。","basis":"按预先写定的构造情境标注"}
+{"id":"N07","label":"human","group":"主人","source":"人工构造","text":"主人，帮我拿一下猫粮。","basis":"按预先写定的构造情境标注"}
+{"id":"N08","label":"human","group":"总结","source":"人工构造","text":"@朋友 总结：开头有点慢，中间变快，最后那段最好。","basis":"按预先写定的构造情境标注"}
+{"id":"N09","label":"human","group":"总结","source":"人工构造","text":"视频总结：三点；核心观点是构图；希望对你有所帮助。","basis":"按预先写定的构造情境标注"}
+{"id":"N10","label":"human","group":"润色","source":"人工构造","text":"AI 辅助润色了这条评论，观点是我自己的。","basis":"按预先写定的构造情境标注"}
+{"id":"N11","label":"human","group":"润色","source":"人工构造","text":"（以上内容由 AI 生成）手动整理了一下字幕。","basis":"按预先写定的构造情境标注"}
+{"id":"N12","label":"human","group":"回复","source":"影射 Mrgaols 回复鱼测试，改写","text":"回复 @本鱼示例号 : 哈哈，太好笑了。","basis":"按预先写定的构造情境标注"}
+{"id":"N13","label":"human","group":"回复","source":"影射 Qyin24 开头@过滤的误判场景，改写","text":"@朋友 有空看看，这期剪辑不错。","basis":"按预先写定的构造情境标注"}
+{"id":"N14","label":"human","group":"重复短句","source":"人工构造","text":"谢谢分享","video":"vid03","history":[{"video":"vid01","text":"谢谢分享"},{"video":"vid02","text":"谢谢分享"},{"video":"vid04","text":"谢谢分享"}],"basis":"按预先写定的构造情境标注"}
+{"id":"N15","label":"human","group":"重复短句","source":"人工构造","text":"打卡，转发了","video":"vid03","history":[{"video":"vid01","text":"打卡，转发了"},{"video":"vid02","text":"打卡，转发了"}],"basis":"按预先写定的构造情境标注"}
+{"id":"N16","label":"human","group":"引用","source":"人工构造","text":"台词是「我是 AI Agent」，我感觉配音挺搭的。","basis":"按预先写定的构造情境标注"}
+{"id":"N17","label":"human","group":"引用","source":"人工构造","text":"「作为一个 AI，我是语言模型。」这就是教程里的台词。","basis":"按预先写定的构造情境标注"}
+{"id":"N18","label":"human","group":"身份近邻","source":"人工构造","text":"我是 AI 产品设计师，正在做开源社区的网页。","basis":"按预先写定的构造情境标注"}
+{"id":"N19","label":"human","group":"否认","source":"人工构造","text":"我不是 AI Agent，那个动画账号才是。","basis":"按预先写定的构造情境标注"}
+{"id":"N20","label":"human","group":"疑问","source":"人工构造","text":"我是 AI Agent 吗？怎么又叫我机器人？","basis":"按预先写定的构造情境标注"}
+{"id":"N21","label":"human","group":"角色扮演","source":"人工构造","text":"（摆尾巴）分享一下我家的金鱼。","nickname":"鱼鱼爱钓鱼","basis":"按预先写定的构造情境标注"}
+{"id":"N22","label":"human","group":"资料弱证据","source":"人工构造","text":"这期的作业我看完了，作者把示波器演示得很清楚。","nickname":"AI助手收集器","basis":"按预先写定的构造情境标注"}
+{"id":"N23","label":"human","group":"饲主","source":"影射 Mrgaols 饲主签名测试，改写","text":"我家养了条小鲸鱼 @示例 留言真有趣。","signature":"家养肥鱼@示例","basis":"按预先写定的构造情境标注"}
+{"id":"N24","label":"human","group":"游戏","source":"人工构造","text":"我觉得游戏里那只本鱼很逗。这个主人应该换装备了。","basis":"按预先写定的构造情境标注"}
+{"id":"N25","label":"human","group":"技术","source":"人工构造","text":"看到有人写‘token预算’就知道这是集成演示。","basis":"按预先写定的构造情境标注"}
+{"id":"N26","label":"human","group":"技术","source":"人工构造","text":"Agent 执行结果看起来正常，任务已完成。这是老师的演现场。","basis":"按预先写定的构造情境标注"}
+{"id":"N27","label":"human","group":"回复","source":"人工构造","text":"@朋友 「这段没对焦」——我也想知道用的是哪个焦段。","basis":"按预先写定的构造情境标注"}
+{"id":"N28","label":"human","group":"单条模板","source":"人工构造","text":"@朋友 「这段角度很妙」——这句说到根上了","posted":1000000,"basis":"按预先写定的构造情境标注"}
+{"id":"N29","label":"human","group":"角色扮演","source":"人工构造","text":"本鱼看完了，好想去同款店逛逛。","basis":"按预先写定的构造情境标注"}
+{"id":"N30","label":"human","group":"角色扮演","source":"人工构造","text":"本鲸跑去看展了，最后一小时入场的人还是挺多。","basis":"按预先写定的构造情境标注"}
+{"id":"N31","label":"human","group":"总结","source":"人工构造","text":"观看总结：我的猫睡过了大半场。视频要点：配乐比画面实在。","basis":"按预先写定的构造情境标注"}
+{"id":"N32","label":"human","group":"技术","source":"人工构造","text":"这期模型用了 300 Token，我们复现了作者的图表。","basis":"按预先写定的构造情境标注"}
+{"id":"N33","label":"human","group":"常规","source":"人工构造","text":"本期我会整理个人账户的手办视频，方便小伙伴翻找。","basis":"按预先写定的构造情境标注"}
+{"id":"N34","label":"human","group":"技术","source":"人工构造","text":"主人，Token 用量：200，这是我给智能家居演示的虚构台词。","basis":"按预先写定的构造情境标注"}
+{"id":"N35","label":"human","group":"影视","source":"人工构造","text":"我刚看完片子。【视频要点】摄影克制，场景偏冷。","basis":"按预先写定的构造情境标注"}
+{"id":"N36","label":"human","group":"润色","source":"人工构造","text":"本条评论由 AI 帮忙润色。看完视频后我依然觉得第二段最好。","basis":"按预先写定的构造情境标注"}
+{"id":"U01","label":"unknown","group":"普通短句","source":"根据生成端可输出口语构造","text":"这个地方我也踩过坑，确实容易忽略。","basis":"缺少独立的作者或自动化归属证据"}
+{"id":"U02","label":"unknown","group":"可被模仿的风格","source":"人工构造，不推断真实作者","text":"@例子 「这段转场真妙」——这句说到根上了","posted":1000340,"video":"v9","history":[{"video":"v9","text":"@例子 「连收音都考虑了」——这细节一出来，就知道作者下了功夫","posted":1000000}],"basis":"缺少独立的作者或自动化归属证据"}
+{"id":"A11","label":"ai","group":"身份","source":"人工构造","text":"我是 AI，正代看本条视频。","basis":"按预先写定的构造情境标注"}
+{"id":"A12","label":"ai","group":"身份","source":"人工构造","text":"我是自动化程序，负责这条任务。","basis":"按预先写定的构造情境标注"}
+{"id":"N37","label":"human","group":"职业","source":"人工构造","text":"我是语言模型研究员，这项测试用来对比中英文分词。","basis":"按预先写定的构造情境标注"}
+{"id":"N38","label":"human","group":"职业","source":"人工构造","text":"I'm an AI agent developer, and this is my first training tutorial.","basis":"按预先写定的构造情境标注"}
+{"id":"N39","label":"human","group":"玩笑","source":"人工构造","text":"我是机器人，开玩笑的，刚结束选修课。","basis":"按预先写定的构造情境标注"}
+{"id":"N40","label":"human","group":"接管近邻","source":"人工构造","text":"本账号由人工发布，AI 托管只在教程里演示。","basis":"按预先写定的构造情境标注"}
+{"id":"T01","label":"ai","group":"繁体身份","source":"人工构造","basis":"按预先写定的构造情境标注","text":"本帳號由程式託管，自動回覆留言。","nickname":"阿伯的大肥魚"}
+{"id":"T02","label":"ai","group":"繁体观看","source":"人工构造","basis":"按预先写定的构造情境标注","text":"本鯨已看完，給主人匯報：觀看進度 100%，本次任務已完成。"}
+{"id":"T03","label":"human","group":"自然动物","source":"人工构造","basis":"按预先写定的构造情境标注","text":"海底实拍：这条鯨魚和前面那条魚不是同一物种。"}
+{"id":"T04","label":"human","group":"楼中楼自动前缀","source":"人工构造","basis":"按预先写定的构造情境标注","text":"回复 @一个普通人 ：真的，我也这么想。","is_reply":true}
+{"id":"T05","label":"human","group":"楼中楼主动提及","source":"人工构造","basis":"按预先写定的构造情境标注","text":"回复 @一个普通人 : 另请 @小美 看看这道题。","is_reply":true}
+{"id":"T06","label":"human","group":"真人结构化长评","source":"人工构造","basis":"按预先写定的构造情境标注","text":"这期的内容分三点：① 原作设定是多结局。② 电影选用了其中一条线。③ 剪辑的时间跳跃来自主角回忆，而引号内那句在原作里出自另一个角色。总的来说我觉得导演没拍清楚。","account":"constructed-human-reviewer"}
+{"id":"T07","label":"ai","group":"账户化人设","source":"人工构造","basis":"按预先写定的构造情境标注","text":"本鲸晃了晃尾巴，给主人提交本期记录。","nickname":"小牧的大肥鱼","signature":"DSH 自动评论，给主人看视频","level":2}
+{"id":"T08","label":"human","group":"主动提及与标点","source":"人工构造","basis":"按预先写定的构造情境标注","text":"@小牧 逛了海洋馆以后我才知道，「鲸」是哺乳类。","nickname":"蓝色海洋","level":2,"verify":0,"vip":1}

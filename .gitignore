@@ -1,0 +1,17 @@
+.tools/
+data/
+web/node_modules/
+web/dist/
+*.exe
+/build/
+/release/
+/reports/
+/ACCEPTANCE.md
+/biliguard
+*.db
+*.db-wal
+*.db-shm
+session.key
+.env
+.env.*
+
