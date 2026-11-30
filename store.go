@@ -10,9 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -22,9 +25,10 @@ import (
 var schema string
 
 type store struct {
-	db    *sql.DB
-	vault cipher.AEAD
-	dir   string
+	db     *sql.DB
+	reader *sql.DB
+	vault  cipher.AEAD
+	dir    string
 }
 
 func openStore(dir string) (*store, error) {
@@ -73,14 +77,16 @@ func openStore(dir string) (*store, error) {
 		return nil, err
 	}
 	var version int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 6 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version > 7 {
 		db.Close()
 		return nil, errors.New("不支持当前数据库版本")
 	}
 	s := &store{db: db, vault: vault, dir: dir}
-	if version > 0 && version < 6 {
-		prefix := "before-blacklist-v6-"
-		if version < 5 {
+	if version > 0 && version < 7 {
+		prefix := "before-workbench-v7-"
+		if version == 5 {
+			prefix = "before-blacklist-v6-"
+		} else if version < 5 {
 			prefix = "before-cleaner-v5-"
 		}
 		if _, err = s.backupSnapshot(prefix); err != nil {
@@ -90,6 +96,9 @@ func openStore(dir string) (*store, error) {
 	}
 	if err = s.tx(context.Background(), func(tx *sql.Tx) error {
 		if _, e := tx.Exec(schema); e != nil {
+			return e
+		}
+		if e := seedCleanerCallouts(tx); e != nil {
 			return e
 		}
 		if version < 2 {
@@ -122,8 +131,8 @@ func openStore(dir string) (*store, error) {
 				return e
 			}
 		}
-		if version < 6 {
-			if _, e := tx.Exec("PRAGMA user_version=6"); e != nil {
+		if version < 7 {
+			if _, e := tx.Exec("PRAGMA user_version=7"); e != nil {
 				return e
 			}
 		}
@@ -141,6 +150,28 @@ func openStore(dir string) (*store, error) {
 		}
 		return nil
 	}); err != nil {
+		db.Close()
+		return nil, err
+	}
+	abs, err := filepath.Abs(filepath.Join(dir, "biliguard.db"))
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	slash := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	dsn := (&url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&_pragma=busy_timeout%285000%29"}).String()
+	s.reader, err = sql.Open("sqlite", dsn)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.reader.SetMaxOpenConns(2)
+	s.reader.SetMaxIdleConns(0)
+	if err = s.reader.Ping(); err != nil {
+		s.reader.Close()
 		db.Close()
 		return nil, err
 	}
@@ -168,6 +199,10 @@ func audit(e executor, action, detail string) error {
 	return err
 }
 func (s *store) saveSession(ctx context.Context, n nav, c credential) error {
+	return s.writeSession(ctx, n, c, "登录", true)
+}
+
+func (s *store) writeSession(ctx context.Context, n nav, c credential, action string, resetAuto bool) error {
 	plain, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -181,10 +216,12 @@ func (s *store) saveSession(ctx context.Context, n nav, c credential) error {
 		if _, e := tx.Exec("INSERT OR REPLACE INTO account_sessions(slot,owner,name,face,encrypted) VALUES(1,?,?,?,?)", n.MID, n.Name, n.Face, data); e != nil {
 			return e
 		}
-		if _, e := tx.Exec("UPDATE settings SET value='0' WHERE key='automatic'"); e != nil {
-			return e
+		if resetAuto {
+			if _, e := tx.Exec("UPDATE settings SET value='0' WHERE key='automatic'"); e != nil {
+				return e
+			}
 		}
-		return audit(tx, "登录", num(n.MID))
+		return audit(tx, action, num(n.MID))
 	})
 }
 func (s *store) session() (nav, credential, error) {
@@ -224,7 +261,11 @@ func (s *store) integer(key string, fallback int) int {
 	return n
 }
 func (s *store) query(q string, args ...any) ([]map[string]any, error) {
-	rows, err := s.db.Query(q, args...)
+	return readRows(context.Background(), s.db, q, args...)
+}
+
+func readRows(ctx context.Context, db *sql.DB, q string, args ...any) ([]map[string]any, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -252,11 +293,65 @@ func (s *store) query(q string, args ...any) ([]map[string]any, error) {
 	return result, rows.Err()
 }
 func (s *store) backup() error {
-	name, err := s.backupSnapshot("")
+	return s.backupWithPrefix("manual-")
+}
+
+func (s *store) backupWithPrefix(prefix string) error {
+	name, err := s.backupSnapshot(prefix)
 	if err != nil {
 		return err
 	}
 	return audit(s.db, "数据库备份", filepath.Base(name))
+}
+
+func (s *store) maintain(ctx context.Context) error {
+	dir := filepath.Join(s.dir, "backups")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var timed []string
+	latest := time.Time{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasPrefix(name, "automatic-") || !strings.HasSuffix(name, ".db") {
+			continue
+		}
+		when, e := time.ParseInLocation("20060102-150405.000000000", strings.TrimSuffix(strings.TrimPrefix(name, "automatic-"), ".db"), time.Local)
+		if e != nil {
+			continue
+		}
+		if when.After(latest) {
+			latest = when
+		}
+		timed = append(timed, name)
+	}
+	if time.Since(latest) >= 24*time.Hour {
+		if err = s.backupWithPrefix("automatic-"); err != nil {
+			return err
+		}
+		if len(timed) >= 7 {
+			slices.Sort(timed)
+			for _, name := range timed[:len(timed)-6] {
+				if err = os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+		}
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		r, err := tx.Exec(`DELETE FROM operation_logs WHERE action IN ('保存一级评论断点','保存二级评论断点') AND
+ (time < ? OR id < coalesce((SELECT id FROM operation_logs WHERE action IN ('保存一级评论断点','保存二级评论断点')
+ ORDER BY id DESC LIMIT 1 OFFSET 9999),0))`, now()-30*86400)
+		if err != nil {
+			return err
+		}
+		n, err := r.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		return audit(tx, "清理例行扫描日志", fmt.Sprintf("已清理 %d 条断点日志", n))
+	})
 }
 func (s *store) backupSnapshot(prefix string) (string, error) {
 	dir := filepath.Join(s.dir, "backups")

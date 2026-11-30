@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 )
 
 func blackRotationKey(owner int64) string { return "black_rotation_" + num(owner) }
@@ -35,7 +34,8 @@ func (a *app) eligibleAutoBlock(owner, mid int64) bool {
 	err := a.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM blacklist_candidates c JOIN comments co USING(mid)
  JOIN detection_results d USING(rpid) JOIN detection_meta dm USING(rpid) WHERE c.mid=? AND c.active=1
  AND d.class IN ('AI_CONFIRMED','AI_LIKELY') AND dm.version=(SELECT max(id) FROM detection_versions)
- AND NOT EXISTS(SELECT 1 FROM account_actions WHERE owner=? AND mid=? AND action='unblock' AND auto=1 AND status='verified'))`, mid, owner, mid).Scan(&eligible)
+ AND NOT EXISTS(SELECT 1 FROM candidate_reviews r WHERE r.owner=? AND r.mid=c.mid)
+ AND NOT EXISTS(SELECT 1 FROM account_actions WHERE owner=? AND mid=? AND action='unblock' AND auto=1 AND status='verified'))`, mid, owner, owner, mid).Scan(&eligible)
 	return err == nil && eligible
 }
 
@@ -44,7 +44,11 @@ func (a *app) freeBlacklistSlotLocked(ctx context.Context, owner, target int64, 
 	if err != nil || !n.Logged || a.expired.Load() || n.MID != owner {
 		return 0, errors.New("登录账号不可用或已变更")
 	}
-	if err = a.syncBlackLocked(ctx, owner, c); err != nil {
+	age := now() - int64(a.integer(blackSyncKey(owner), 0))
+	if age < 0 || age > 60 {
+		err = a.syncBlackLocked(ctx, owner, c)
+	}
+	if err != nil {
 		if risk(err) {
 			a.autoArmed.Store(false)
 		}
@@ -83,6 +87,7 @@ func (a *app) freeBlacklistSlotLocked(ctx context.Context, owner, target int64, 
 	}
 	result := a.changeRelationLocked(ctx, owner, oldest, "unblock", false, true)
 	if result.Status != "verified" {
+		_, _ = a.db.Exec("DELETE FROM settings WHERE key=?", blackSyncKey(owner))
 		return 0, fmt.Errorf("无法核验 MID %d 已取消拉黑：%s", oldest, result.Detail)
 	}
 	return oldest, nil
@@ -90,15 +95,19 @@ func (a *app) freeBlacklistSlotLocked(ctx context.Context, owner, target int64, 
 
 func (a *app) setBlacklistRetention(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		Owner  string `json:"owner"`
-		MID    string `json:"mid"`
-		Retain *bool  `json:"retain"`
+		Owner  string   `json:"owner"`
+		MID    string   `json:"mid"`
+		MIDs   []string `json:"mids"`
+		Retain *bool    `json:"retain"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
 	}
-	mid, err := strconv.ParseInt(req.MID, 10, 64)
-	if err != nil || mid <= 0 || req.Retain == nil {
+	if req.MID != "" {
+		req.MIDs = append(req.MIDs, req.MID)
+	}
+	ids, err := protectionIDs(req.MIDs)
+	if err != nil || req.Retain == nil {
 		return errors.New("保留拉黑设置无效")
 	}
 	a.accounts.Lock()
@@ -112,22 +121,23 @@ func (a *app) setBlacklistRetention(w http.ResponseWriter, r *http.Request) erro
 	}
 	err = a.tx(r.Context(), func(tx *sql.Tx) error {
 		if !*req.Retain {
-			if _, err := tx.Exec("DELETE FROM blacklist_retention WHERE owner=? AND mid=?", n.MID, mid); err != nil {
+			if _, err := tx.Exec("DELETE FROM blacklist_retention WHERE owner=? AND mid IN (SELECT value FROM json_each(?))", n.MID, ids); err != nil {
 				return err
 			}
-			return audit(tx, "移出保留拉黑名单", num(mid))
+			return audit(tx, "移出保留拉黑名单", ids)
 		}
-		var blocked bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM remote_blacklist WHERE owner=? AND mid=?)", n.MID, mid).Scan(&blocked); err != nil {
+		var missing bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM json_each(?) ids WHERE NOT EXISTS(
+ SELECT 1 FROM remote_blacklist WHERE owner=? AND mid=ids.value))`, ids, n.MID).Scan(&missing); err != nil {
 			return err
 		}
-		if !blocked {
+		if missing {
 			return errors.New("本地黑名单没有该账号，请先同步")
 		}
-		if _, err := tx.Exec("INSERT OR IGNORE INTO blacklist_retention VALUES(?,?)", n.MID, mid); err != nil {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO blacklist_retention SELECT ?,value FROM json_each(?)", n.MID, ids); err != nil {
 			return err
 		}
-		return audit(tx, "加入保留拉黑名单", num(mid))
+		return audit(tx, "加入保留拉黑名单", ids)
 	})
 	if err != nil {
 		return err

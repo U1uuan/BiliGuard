@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 type recheckRequest struct {
@@ -76,13 +77,21 @@ func (a *app) beginRecheck(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if req.Video != "" {
-		key, ok := videoKey(req.Video)
-		if !ok {
-			return errors.New("请输入 BV 或 AV 号")
-		}
-		req.Video = key.Get("bvid")
-		if req.Video == "" {
-			req.Video = key.Get("aid")
+		if strings.HasPrefix(req.Video, "动态 ") {
+			id, err := strconv.ParseInt(strings.TrimPrefix(req.Video, "动态 "), 10, 64)
+			if err != nil || id <= 0 {
+				return errors.New("动态编号无效")
+			}
+			req.Video = "动态 " + num(id)
+		} else {
+			key, ok := videoKey(req.Video)
+			if !ok {
+				return errors.New("请输入 BV、AV 号或“动态 编号”")
+			}
+			req.Video = key.Get("bvid")
+			if req.Video == "" {
+				req.Video = key.Get("aid")
+			}
 		}
 	}
 	a.accounts.Lock()

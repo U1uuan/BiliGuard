@@ -679,6 +679,11 @@ td small {
   align-items:center;
   justify-content:flex-end;
   gap:12px;
+  flex-wrap:wrap;
+}
+
+.pagination .page-entry {
+  width:5rem;
 }
 
 .user {

@@ -1,11 +1,14 @@
 <script lang="ts">
  import {onMount} from 'svelte';
  type Rule = {id:string;label:string;pattern:string;weight:number};
- type Engine = {version:number;source:string;commit:string;threshold:number;rules:Rule[]};
+ type CustomRule = {name:string;pattern:string;kind:string;weight:number};
+ type RuleConfig = {threshold:number;disabled:string[];custom:CustomRule[];avatar:boolean;fingerprints:boolean};
+ type Engine = {version:number;source:string;commit:string;threshold:number;rules:Rule[];config:RuleConfig};
  type Recheck = {run:{id:number;version:number;total:number;changed:number;status:string};changes:{rpid:string;mid:string;previous:string;class:string;score:number|null;reason:string}[];offset:number;added:number;removed:number};
  let {call}: {call:<T>(url:string,data?:unknown)=>Promise<T>}=$props();
  const classes:Record<string,string>={AI_CONFIRMED:'明确证据',AI_LIKELY:'高度疑似',WEAK_MATCH:'弱特征',NO_EVIDENCE:'无有效证据',UNCERTAIN:'待判定',HUMAN_ORIGINAL:'旧版无充分证据'};
  let engine=$state<Engine>();
+ let config=$state<RuleConfig>();
  let video=$state('');
  let mid=$state('');
  let filter=$state('');
@@ -13,49 +16,68 @@
  let error=$state('');
  let notice=$state('');
  let busy=$state(false);
- let stopped=false;
  async function use(work:()=>Promise<void>){
   if(busy)return;
   busy=true;error='';notice='';
   try{await work()}catch(e){error=e instanceof Error?e.message:String(e)}finally{busy=false}
  }
- async function advance(start:boolean){
-  await use(async()=>{
-   if(start)recheck=await call<Recheck>('detections/recheck',{video:video.trim(),mid:mid.trim(),filter});
-   while(!stopped&&recheck?.run.status==='running'){
-    recheck=await call<Recheck>('detections/recheck/'+recheck.run.id+'/step',{});
-    await new Promise(resolve=>setTimeout(resolve,25));
-   }
-  });
- }
  onMount(()=>{
   void use(async()=>{
    engine=await call<Engine>('detections/engine');
+   config=engine.config;
    recheck=await call<Recheck|null>('detections/recheck');
   });
-  return()=>{stopped=true};
+  const progress=setInterval(()=>{
+   if(!busy&&recheck?.run.status==='running')void use(async()=>{recheck=await call<Recheck|null>('detections/recheck')});
+  },1500);
+  return()=>clearInterval(progress);
  });
 </script>
 
 {#if error}<div class="notice bad" role="alert">{error}</div>{/if}
 {#if notice}<div class="notice good" role="status">{notice}</div>{/if}
 
-{#if engine}
+{#if engine && config}
  <section class="panel form">
   <h2>dafeiyu-cleaner 离线规则 <span class="chip">版本 {engine.version}</span></h2>
-  <small>按账号在同一视频中的评论计分。达到 {engine.threshold} 分进入候选，35 至 59 分显示为可疑。</small>
+  <small>当前阈值 {engine.threshold} 分。调整规则后，可通过下方历史复查更新旧判定。</small>
+  <label>候选阈值<input type="number" min="25" max="99" bind:value={config.threshold}></label>
+  <label class="check"><input type="checkbox" bind:checked={config.avatar}>后台采集头像蓝色特征</label>
+  <label class="check"><input type="checkbox" bind:checked={config.fingerprints}>使用跨视频重复评论作为辅助证据</label>
   <a href={engine.source} target="_blank" rel="noreferrer">查看原版规则源码 · {engine.commit.slice(0,7)}</a>
   <details>
-   <summary>查看原版词库及分值</summary>
+   <summary>启用或停用原版规则</summary>
    <div class="engine-rule-list">
     {#each engine.rules as rule (rule.id)}
      <div class="queue-line">
-      <div>{rule.label}<small>{rule.pattern}</small></div>
+      <label><input type="checkbox" checked={!config.disabled.includes(rule.id)} onchange={e=>{
+        if(config)config.disabled=e.currentTarget.checked ? config.disabled.filter(id=>id!==rule.id) : [...config.disabled,rule.id];
+      }}> {rule.label}<small>{rule.pattern}</small></label>
       <span class="chip">{rule.weight>0?'+':''}{rule.weight}</span>
      </div>
     {/each}
    </div>
   </details>
+  <details>
+   <summary>自定义关键词和正则</summary>
+   {#each config.custom as rule,index}
+    <div class="debug-options">
+     <label>规则名称<input maxlength="100" bind:value={rule.name}></label>
+     <label>匹配方式<select bind:value={rule.kind}><option value="keyword">关键词</option><option value="regex">Go 正则</option></select></label>
+     <label>匹配内容<input maxlength="400" bind:value={rule.pattern}></label>
+     <label>分值<input type="number" min="-25" max="25" bind:value={rule.weight}></label>
+     <button class="link" onclick={()=>{if(config) config.custom=config.custom.filter((_,i)=>i!==index)}}>删除</button>
+    </div>
+   {/each}
+   <button class="secondary" disabled={config.custom.length>=20} onclick={()=>{config?.custom.push({name:'',pattern:'',kind:'keyword',weight:8})}}>添加自定义规则</button>
+  </details>
+  <div class="panel-actions">
+   <button class="primary" disabled={busy} onclick={()=>use(async()=>{
+    engine=await call<Engine>('detections/engine',config);config=engine.config;
+    recheck=await call<Recheck|null>('detections/recheck');
+    notice='规则已保存。规则有变化时，自动拉黑会关闭。';
+   })}>保存检测规则</button>
+  </div>
  </section>
 {/if}
 <section class="panel form">
@@ -67,8 +89,11 @@
   <label>旧判定范围<select bind:value={filter}><option value="">全部判定</option><option value="missed">未命中或弱特征</option><option value="uncertain">待判定</option></select></label>
  </div>
  <div class="panel-actions">
-  <button class="primary" disabled={busy} onclick={()=>advance(true)}>生成本地复查预览</button>
-  {#if recheck?.run.status==='running'}<button class="secondary" disabled={busy} onclick={()=>advance(false)}>继续该批</button>{/if}
+  <button class="primary" disabled={busy||recheck?.run.status==='running'} onclick={()=>use(async()=>{
+   recheck=await call<Recheck>('detections/recheck',{video:video.trim(),mid:mid.trim(),filter});
+  })}>生成本地复查预览</button>
+  {#if recheck?.run.status==='running'}<small>后台正在复查，可以离开此页面。</small>{/if}
+  {#if recheck?.run.status==='failed'}<small role="alert">复查失败，请重新生成预览。详情见程序日志。</small>{/if}
   {#if recheck?.run.status==='ready'}<button class="secondary" disabled={busy} onclick={()=>use(async()=>{
    if(recheck)recheck=await call<Recheck>('detections/recheck/'+recheck.run.id+'/apply',{});
    notice='已更新本地判定及候选名单。';

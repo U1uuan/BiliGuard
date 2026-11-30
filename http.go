@@ -51,6 +51,7 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 	bind("POST /api/scans/ranking", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
 			Enabled *bool `json:"enabled"`
+			Region  *int  `json:"region"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			return err
@@ -58,17 +59,52 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 		if req.Enabled == nil {
 			return errors.New("请指定是否启用热门榜扫描")
 		}
-		if err := a.setRanking(r.Context(), *req.Enabled); err != nil {
+		if err := a.setRankingRegion(r.Context(), *req.Enabled, req.Region); err != nil {
 			return err
 		}
 		return send(w, true)
 	})
 	bind("GET /api/dashboard", a.dashboard)
+	bind("GET /api/scans/tracking", a.tracking)
+	bind("POST /api/scans/tracking", a.tracking)
+	bind("GET /api/dynamics", func(w http.ResponseWriter, r *http.Request) error {
+		ids, err := importAccountIDs(r.URL.Query().Get("uploader"))
+		if err != nil || len(ids) != 1 {
+			return errors.New("请输入一个 UP 主 UID 或主页地址")
+		}
+		items, next, err := a.searchDynamics(r.Context(), ids[0], r.URL.Query().Get("cursor"))
+		if err != nil {
+			return err
+		}
+		return send(w, map[string]any{"items": items, "next": next})
+	})
 	bind("GET /api/list/{view}", a.list)
 	bind("GET /api/selection/{view}", a.accountSelection)
+	bind("POST /api/selection/{view}", a.importSelection)
 	bind("GET /api/scans/completed", a.completedScans)
+	bind("POST /api/scan/bulk/{op}", func(w http.ResponseWriter, r *http.Request) error {
+		count, err := a.bulkScanTasks(r.Context(), r.PathValue("op"))
+		if err != nil {
+			return err
+		}
+		return send(w, count)
+	})
+	bind("POST /api/service/stop", func(w http.ResponseWriter, r *http.Request) error {
+		if a.stop == nil {
+			return errors.New("当前运行方式不支持通过网页停止服务")
+		}
+		if err := send(w, true); err != nil {
+			return err
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		a.stop()
+		return nil
+	})
 	bind("GET /api/detections/reasons", a.detectionReasons)
 	bind("GET /api/detections/engine", a.detectorSettings)
+	bind("POST /api/detections/engine", a.updateDetector)
 	bind("GET /api/detections/comment/{id}", a.debugStoredComment)
 	bind("GET /api/detections/recheck", a.viewRecheck)
 	bind("POST /api/detections/recheck", a.beginRecheck)
@@ -79,6 +115,7 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 	bind("POST /api/detections/annotations", a.annotateDetection)
 	bind("GET /api/detections/annotations", a.exportAnnotations)
 	bind("POST /api/detections/model-check", a.modelCheck)
+	bind("POST /api/detections/models", a.modelList)
 	bind("POST /api/scans/speed", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
 			Key string `json:"key"`
@@ -94,13 +131,23 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 	})
 	bind("GET /api/videos", func(w http.ResponseWriter, r *http.Request) error {
 		q := strings.TrimSpace(r.URL.Query().Get("q"))
-		if utf8.RuneCountInString(q) > 200 {
+		if utf8.RuneCountInString(q) > 1000 {
 			return errors.New("搜索词过长")
 		}
-		rows, e := a.search(r.Context(), q)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		var uploader int64
+		if raw := r.URL.Query().Get("uploader"); raw != "" {
+			ids, e := importAccountIDs(raw)
+			if e != nil || len(ids) != 1 {
+				return errors.New("请输入一个 UP 主 UID 或主页地址")
+			}
+			uploader = ids[0]
+		}
+		rows, pages, e := a.searchPage(r.Context(), q, min(1000, max(1, page)), uploader)
 		if e != nil {
 			return e
 		}
+		w.Header().Set("X-Total-Pages", strconv.Itoa(pages))
 		return send(w, rows)
 	})
 	bind("POST /api/scans", func(w http.ResponseWriter, r *http.Request) error {
@@ -119,7 +166,7 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 	bind("POST /api/scans/{id}/{operation}", func(w http.ResponseWriter, r *http.Request) error {
 		id, e := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		op := r.PathValue("operation")
-		if e != nil || id <= 0 || op != "pause" && op != "resume" && op != "remove" {
+		if e != nil || id <= 0 || op != "pause" && op != "resume" && op != "remove" && op != "rescan" {
 			return errors.New("任务操作无效")
 		}
 		if e = a.updateScanTask(r.Context(), id, op); e != nil {
@@ -160,8 +207,10 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 			return e
 		}
 		a.qr = challenge{}
+		a.authEpoch.Add(1)
 		a.expired.Store(false)
 		a.autoArmed.Store(false)
+		a.cookieError.Store(nil)
 		a.setFollowError("")
 		return send(w, true)
 	})
@@ -183,9 +232,13 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 	bind("POST /api/relationships", a.relationships)
 	bind("POST /api/blacklist/retention", a.setBlacklistRetention)
 	bind("POST /api/protection", a.protection)
+	bind("POST /api/protection/import", a.importManualWhitelist)
+	bind("POST /api/candidates/review", a.reviewCandidate)
 	bind("POST /api/protection/batch", a.removeUnblockProtections)
 	bind("POST /api/protection/names", a.protectionNames)
 	bind("POST /api/settings", a.settings)
+	bind("GET /api/backups", a.listBackups)
+	bind("GET /api/backups/{name}", a.downloadBackup)
 	bind("POST /api/backup", func(w http.ResponseWriter, r *http.Request) error {
 		if e := a.backup(); e != nil {
 			return e
@@ -222,12 +275,12 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) error {
 	}
 	state := a.followStatus(n.MID)
 	var candidates, detected, blocked, failures, queued, running, manual int
-	err = a.db.QueryRow(`SELECT (SELECT count(*) FROM blacklist_candidates c WHERE `+pendingCandidateFilter+`),
+	err = a.reader.QueryRowContext(r.Context(), `SELECT (SELECT count(*) FROM blacklist_candidates c WHERE `+pendingCandidateFilter+`),
  (SELECT count(*) FROM users), (SELECT count(*) FROM remote_blacklist WHERE owner=?),
  (SELECT count(*) FROM account_actions WHERE owner=? AND status IN ('failed','unknown','pending')),
  (SELECT count(*) FROM scan_tasks WHERE status='queued'),
  (SELECT count(*) FROM scan_tasks WHERE status='running'),
- (SELECT count(*) FROM manual_whitelist WHERE owner=?)`, n.MID, n.MID, n.MID, n.MID).Scan(&candidates, &detected, &blocked, &failures, &queued, &running, &manual)
+ (SELECT count(*) FROM manual_whitelist WHERE owner=?)`, append(candidateFilterArgs(n.MID), n.MID, n.MID, n.MID)...).Scan(&candidates, &detected, &blocked, &failures, &queued, &running, &manual)
 	if err != nil {
 		return err
 	}
@@ -249,6 +302,9 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) error {
 	cpu := a.cpuPercent
 	a.resourceMu.Unlock()
 	account := map[string]any{"mid": num(n.MID), "name": n.Name, "face": n.Face, "logged": n.Logged, "expired": a.expired.Load()}
+	if status := a.cookieError.Load(); status != nil {
+		account["cookie_error"] = *status
+	}
 	settings := map[string]int{"sync_minutes": a.syncMinutes(), "interval_ms": a.integer("interval_ms", 800), "workers": a.integer("workers", 2), "unfollow_hours": a.integer("unfollow_hours", 24), "automatic": 0}
 	settings["rotate_blacklist"] = a.integer(blackRotationKey(n.MID), 0)
 	if a.autoArmed.Load() {
@@ -258,7 +314,11 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return send(w, map[string]any{"account": account, "follow": state, "whitelist": state.Count, "manual": manual, "candidates": candidates, "detected": detected, "blocked": blocked, "black_synced": a.integer(blackSyncKey(n.MID), 0), "failures": failures, "queued": queued, "running": running, "cpu": cpu, "memory": mem.Sys, "db_size": bytes, "settings": settings, "ranking": ranking,
+	var scanAlert string
+	if err = a.db.QueryRow("SELECT coalesce((SELECT value FROM settings WHERE key='scan_alert'),'')").Scan(&scanAlert); err != nil {
+		return err
+	}
+	return send(w, map[string]any{"account": account, "follow": state, "whitelist": state.Count, "manual": manual, "candidates": candidates, "detected": detected, "blocked": blocked, "black_synced": a.integer(blackSyncKey(n.MID), 0), "failures": failures, "queued": queued, "running": running, "cpu": cpu, "memory": mem.Sys, "db_size": bytes, "settings": settings, "ranking": ranking, "scan_alert": scanAlert,
 		"scan_speed": currentSpeed(settings["workers"], settings["interval_ms"]), "scan_speeds": scanSpeeds})
 }
 func (a *app) events(w http.ResponseWriter, r *http.Request) {
@@ -303,20 +363,32 @@ func (a *app) events(w http.ResponseWriter, r *http.Request) {
 func (a *app) completedScans(w http.ResponseWriter, r *http.Request) error {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	offset := min(max(page, 0), 100000) * 50
-	rows, err := a.query(scanRowsQuery+` WHERE t.status='done' ORDER BY t.updated DESC,t.id DESC LIMIT 50 OFFSET ?`, offset)
-	if err != nil {
-		return err
-	}
-	return send(w, rows)
+	return a.sendList(w, r, scanRowsQuery+` WHERE t.status='done'`, "updated DESC,id DESC", nil, offset)
 }
 
-const pendingCandidateFilter = `c.active=1 AND NOT EXISTS(
- SELECT 1 FROM remote_blacklist b WHERE b.owner=? AND b.mid=c.mid)`
+const pendingCandidateFilter = `c.active=1 AND c.mid<>? AND NOT EXISTS(
+ SELECT 1 FROM remote_blacklist b WHERE b.owner=? AND b.mid=c.mid)
+ AND NOT EXISTS(SELECT 1 FROM follow_whitelist f WHERE f.owner=? AND f.mid=c.mid)
+ AND NOT EXISTS(SELECT 1 FROM manual_whitelist m WHERE m.owner=? AND m.mid=c.mid)
+ AND NOT EXISTS(SELECT 1 FROM unblock_protection p WHERE p.owner=? AND p.mid=c.mid AND p.until>?)
+ AND NOT EXISTS(SELECT 1 FROM candidate_reviews r WHERE r.owner=? AND r.mid=c.mid)`
 
-const candidateProtectionColumns = `
- EXISTS(SELECT 1 FROM follow_whitelist WHERE owner=? AND mid=c.mid) followed,
- EXISTS(SELECT 1 FROM manual_whitelist WHERE owner=? AND mid=c.mid) manual,
- EXISTS(SELECT 1 FROM unblock_protection WHERE owner=? AND mid=c.mid AND until>?) protected`
+func candidateFilterArgs(owner int64) []any {
+	return []any{owner, owner, owner, owner, owner, now(), owner}
+}
+
+const blackEvidenceRows = `SELECT CAST(b.mid AS TEXT) mid,b.name,b.face,b.since,v.bvid,c.body,d.reason,CAST(c.rpid AS TEXT) rpid,r.mid IS NOT NULL retained
+ FROM remote_blacklist b LEFT JOIN comments c ON c.rpid=(SELECT cc.rpid FROM comments cc JOIN detection_results dd USING(rpid) WHERE cc.mid=b.mid AND dd.class IN ('AI_CONFIRMED','AI_LIKELY') ORDER BY dd.detected DESC,cc.rpid DESC LIMIT 1)
+ LEFT JOIN detection_results d ON d.rpid=c.rpid LEFT JOIN videos v ON v.aid=c.aid
+ LEFT JOIN blacklist_retention r ON r.owner=b.owner AND r.mid=b.mid
+ WHERE b.owner=? AND (?=0 OR r.mid IS NOT NULL)`
+
+const protectionRows = `SELECT CAST(p.mid AS TEXT) mid,
+ coalesce(nullif(trim(u.name),''),nullif(trim(f.name),''),nullif(trim(b.name),''),'') name,p.kind,p.until
+ FROM unblock_protection p LEFT JOIN users u USING(mid)
+ LEFT JOIN follow_whitelist f ON f.owner=p.owner AND f.mid=p.mid
+ LEFT JOIN remote_blacklist b ON b.owner=p.owner AND b.mid=p.mid
+ WHERE p.owner=? AND p.until>?`
 
 func (a *app) accountSelection(w http.ResponseWriter, r *http.Request) error {
 	n, _, err := a.session()
@@ -331,25 +403,30 @@ func (a *app) accountSelection(w http.ResponseWriter, r *http.Request) error {
 	}
 	var query string
 	var args []any
+	order := "CAST(mid AS INTEGER)"
+	searchable := []string{"mid", "name"}
 	switch r.PathValue("view") {
 	case "candidates":
-		query = `SELECT CAST(mid AS TEXT) FROM (
- SELECT c.mid,c.detected,` + candidateProtectionColumns + `
- FROM blacklist_candidates c WHERE ` + pendingCandidateFilter + ` AND c.mid<>?
- ) WHERE NOT (followed OR manual OR protected) ORDER BY detected DESC,mid`
-		args = []any{n.MID, n.MID, n.MID, now(), n.MID, n.MID}
+		query = `SELECT CAST(c.mid AS TEXT) mid,u.name,coalesce(p.signature,'') AS signature,c.detected
+ FROM blacklist_candidates c JOIN users u USING(mid) LEFT JOIN user_profiles p USING(mid)
+ WHERE ` + pendingCandidateFilter
+		args = candidateFilterArgs(n.MID)
+		searchable = append(searchable, "signature")
+		order = "detected DESC," + order
 	case "black":
-		query = `SELECT CAST(b.mid AS TEXT) FROM remote_blacklist b
- LEFT JOIN blacklist_retention r ON r.owner=b.owner AND r.mid=b.mid
- WHERE b.owner=? AND (?=0 OR r.mid IS NOT NULL) ORDER BY b.since DESC,b.mid`
+		query = blackEvidenceRows
 		args = []any{n.MID, r.URL.Query().Get("retained") == "1"}
+		searchable = append(searchable, "bvid", "body", "reason")
+		order = "since DESC," + order
 	case "protection":
-		query = "SELECT CAST(mid AS TEXT) FROM unblock_protection WHERE owner=? AND until>? AND kind='unblock' ORDER BY mid"
+		query = protectionRows + " AND p.kind='unblock'"
 		args = []any{n.MID, now()}
 	default:
 		return errors.New("不支持全选该列表")
 	}
-	rows, err := a.db.QueryContext(r.Context(), query, args...)
+	query = "SELECT mid FROM (" + query + ")"
+	query, args = listSearch(r, query, args, searchable)
+	rows, err := a.db.QueryContext(r.Context(), query+" ORDER BY "+order, args...)
 	if err != nil {
 		return err
 	}
@@ -378,6 +455,7 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) error {
 	offset := min(max(page, 0), 100000) * 50
 	mid, _ := strconv.ParseInt(r.URL.Query().Get("mid"), 10, 64)
 	var query string
+	var order, columns string
 	var args []any
 	switch r.PathValue("view") {
 	case "detections":
@@ -386,43 +464,55 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) error {
 		query = `SELECT CAST(c.mid AS TEXT) mid,u.name,u.face,c.detected,
  (SELECT count(*) FROM comments co JOIN detection_results d USING(rpid) JOIN detection_meta m USING(rpid) WHERE co.mid=c.mid AND d.class='AI_LIKELY' AND m.version=(SELECT max(id) FROM detection_versions)) hits,
  (SELECT count(DISTINCT co.aid) FROM comments co JOIN detection_results d USING(rpid) JOIN detection_meta m USING(rpid) WHERE co.mid=c.mid AND d.class='AI_LIKELY' AND m.version=(SELECT max(id) FROM detection_versions)) videos,
- ` + candidateProtectionColumns + `
- FROM blacklist_candidates c JOIN users u USING(mid) WHERE ` + pendingCandidateFilter + ` ORDER BY c.detected DESC,c.mid`
-		args = []any{owner, owner, owner, now(), owner}
+ (SELECT max(m.score) FROM comments co JOIN detection_meta m USING(rpid) WHERE co.mid=c.mid AND m.version=(SELECT max(id) FROM detection_versions)) score,
+ (SELECT CAST(co.rpid AS TEXT) FROM comments co JOIN detection_meta m USING(rpid)
+ JOIN detection_results d USING(rpid) WHERE co.mid=c.mid AND m.version=(SELECT max(id) FROM detection_versions)
+ AND d.class IN ('AI_LIKELY','AI_CONFIRMED') ORDER BY m.score DESC,d.detected DESC,co.rpid DESC LIMIT 1) review_rpid,
+ p.signature,dp.level,dp.verify,dp.vip,coalesce(review.kind,'') review
+ FROM blacklist_candidates c JOIN users u USING(mid) LEFT JOIN user_profiles p USING(mid)
+ LEFT JOIN detection_profiles dp USING(mid) LEFT JOIN candidate_reviews review ON review.owner=? AND review.mid=c.mid WHERE `
+		args = []any{owner}
+		if r.URL.Query().Get("reviewed") == "1" {
+			query += "review.mid IS NOT NULL"
+		} else {
+			query += pendingCandidateFilter
+			args = append(args, candidateFilterArgs(owner)...)
+		}
+		order, columns = "detected DESC,mid", "mid name signature review"
+		if r.URL.Query().Get("sort") == "score" {
+			order = "score DESC,detected DESC,mid"
+		}
 	case "black":
-		query = `SELECT CAST(b.mid AS TEXT) mid,b.name,b.face,b.since,v.bvid,c.body,d.reason,CAST(c.rpid AS TEXT) rpid,r.mid IS NOT NULL retained
- FROM remote_blacklist b LEFT JOIN comments c ON c.rpid=(SELECT cc.rpid FROM comments cc JOIN detection_results dd USING(rpid) WHERE cc.mid=b.mid AND dd.class IN ('AI_CONFIRMED','AI_LIKELY') ORDER BY dd.detected DESC,cc.rpid DESC LIMIT 1)
- LEFT JOIN detection_results d ON d.rpid=c.rpid LEFT JOIN videos v ON v.aid=c.aid
- LEFT JOIN blacklist_retention r ON r.owner=b.owner AND r.mid=b.mid
- WHERE b.owner=? AND (?=0 OR r.mid IS NOT NULL) ORDER BY b.since DESC,b.mid`
+		query = blackEvidenceRows
 		args = []any{owner, r.URL.Query().Get("retained") == "1"}
+		order, columns = "since DESC,mid", "mid name bvid body reason"
+		if r.URL.Query().Get("sort") == "oldest" {
+			order = "since<=0,since,mid"
+		}
 	case "follow":
-		query = "SELECT CAST(mid AS TEXT) mid,name,face,followed,synced FROM follow_whitelist WHERE owner=? ORDER BY followed DESC,mid"
+		query = "SELECT CAST(mid AS TEXT) mid,name,face,followed,synced FROM follow_whitelist WHERE owner=?"
 		args = []any{owner}
+		order, columns = "followed DESC,mid", "mid name"
 	case "manual":
-		query = "SELECT CAST(m.mid AS TEXT) mid,coalesce(u.name,'') name,m.note,m.created FROM manual_whitelist m LEFT JOIN users u USING(mid) WHERE m.owner=? ORDER BY m.created DESC,m.mid"
+		query = "SELECT CAST(m.mid AS TEXT) mid,coalesce(u.name,'') name,m.note,m.created FROM manual_whitelist m LEFT JOIN users u USING(mid) WHERE m.owner=?"
 		args = []any{owner}
+		order, columns = "created DESC,mid", "mid name note"
 	case "protection":
-		query = `SELECT CAST(p.mid AS TEXT) mid,coalesce(nullif(trim(u.name),''),nullif(trim(f.name),''),nullif(trim(b.name),''),'') name,p.kind,p.until
- FROM unblock_protection p LEFT JOIN users u USING(mid)
- LEFT JOIN follow_whitelist f ON f.owner=p.owner AND f.mid=p.mid
- LEFT JOIN remote_blacklist b ON b.owner=p.owner AND b.mid=p.mid
- WHERE p.owner=? AND p.until>? ORDER BY p.until,p.mid`
+		query = protectionRows
 		args = []any{owner, now()}
+		order, columns = "until,mid", "mid name kind"
 	case "logs":
-		query = "SELECT id,action,detail,time FROM operation_logs ORDER BY id DESC"
+		query = "SELECT id,action,detail,time FROM operation_logs"
+		order, columns = "id DESC", "action detail"
 	case "actions":
-		query = "SELECT id,CAST(mid AS TEXT) mid,action,status,detail,time,auto FROM account_actions WHERE owner=? ORDER BY id DESC"
+		query = "SELECT a.id,CAST(a.mid AS TEXT) mid,coalesce(u.name,'') name,a.action,a.status,a.detail,a.time,a.auto FROM account_actions a LEFT JOIN users u USING(mid) WHERE a.owner=?"
 		args = []any{owner}
+		order, columns = "id DESC", "mid name action status detail"
 	default:
 		return errors.New("未知页面")
 	}
-	args = append(args, 50, offset)
-	rows, err := a.query(query+" LIMIT ? OFFSET ?", args...)
-	if err != nil {
-		return err
-	}
-	return send(w, rows)
+	query, args = listSearch(r, "SELECT * FROM ("+query+")", args, strings.Fields(columns))
+	return a.sendList(w, r, query, order, args, offset)
 }
 func (a *app) relationships(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
@@ -474,10 +564,11 @@ func (a *app) relationships(w http.ResponseWriter, r *http.Request) error {
 }
 func (a *app) protection(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		MID  string `json:"mid"`
-		Kind string `json:"kind"`
-		Add  bool   `json:"add"`
-		Note string `json:"note"`
+		MID   string `json:"mid"`
+		Kind  string `json:"kind"`
+		Add   bool   `json:"add"`
+		Note  string `json:"note"`
+		Owner string `json:"owner"`
 	}
 	if e := decode(w, r, &req); e != nil {
 		return e
@@ -494,6 +585,9 @@ func (a *app) protection(w http.ResponseWriter, r *http.Request) error {
 	}
 	if !n.Logged {
 		return errors.New("请先登录")
+	}
+	if req.Owner != "" && req.Owner != num(n.MID) {
+		return errors.New("登录账号已变更")
 	}
 	err = a.tx(r.Context(), func(tx *sql.Tx) error {
 		var err error

@@ -158,11 +158,12 @@ type scoreDetail struct {
 	Pattern string `json:"pattern,omitempty"`
 }
 type sourceScore struct {
-	Score   int `json:"score"`
-	Raw     int `json:"raw"`
-	Text    int `json:"text"`
-	total   int
-	Signals []scoreDetail `json:"signals"`
+	Score     int `json:"score"`
+	Raw       int `json:"raw"`
+	Text      int `json:"text"`
+	total     int
+	threshold int
+	Signals   []scoreDetail `json:"signals"`
 }
 type cleanerContext struct {
 	topCount, priorPages, calledOut int
@@ -196,9 +197,12 @@ func cleanerOwnerLink(name, mention string) bool {
 	return false
 }
 
-func cleanerGroup(text, group string, rules []weightedPattern, details *[]scoreDetail) int {
+func cleanerGroup(text, group string, rules []weightedPattern, details *[]scoreDetail, disabled map[string]bool) int {
 	sum := 0
 	for _, p := range rules {
+		if disabled[p.id] {
+			continue
+		}
 		hit, count := p.matches(text)
 		if count == 0 {
 			continue
@@ -212,10 +216,13 @@ func cleanerGroup(text, group string, rules []weightedPattern, details *[]scoreD
 	}
 	return sum
 }
-func scoreCleanerText(sample detectionSample, details *[]scoreDetail) int {
+func scoreCleanerText(sample detectionSample, details *[]scoreDetail, disabled map[string]bool) int {
 	body := cleanerInvisible.Replace(sample.Text)
-	score := cleanerGroup(body, "text", cleanerTEXT, details)
+	score := cleanerGroup(body, "text", cleanerTEXT, details, disabled)
 	bump := func(id, label string, weight int) {
+		if disabled[id] {
+			return
+		}
 		score += weight
 		*details = append(*details, scoreDetail{ID: id, Label: label, Group: "text", Weight: weight})
 	}
@@ -244,22 +251,31 @@ func scoreCleanerText(sample detectionSample, details *[]scoreDetail) int {
 		bump("long-70", "评论超过 70 字符", 4)
 	}
 	if score < 40 {
-		score += cleanerGroup(body, "human", cleanerHUMAN, details)
+		score += cleanerGroup(body, "human", cleanerHUMAN, details, disabled)
 	}
 	return min(75, max(-20, score))
 }
 func judgeCleaner(sample detectionSample, history []detectionSample, ctx cleanerContext) sourceScore {
+	return evaluateCleaner(sample, history, ctx, ruleConfiguration{Threshold: cleanerThreshold})
+}
+
+func evaluateCleaner(sample detectionSample, history []detectionSample, ctx cleanerContext, cfg ruleConfiguration) sourceScore {
 	var result sourceScore
+	result.threshold = cfg.Threshold
+	disabled := cfg.disabled
 	name := cleanerInvisible.Replace(sample.Nickname)
-	sum := cleanerGroup(name, "name", cleanerNAME, &result.Signals)
+	sum := cleanerGroup(name, "name", cleanerNAME, &result.Signals, disabled)
 	bump := func(id, label, group string, weight int) {
+		if disabled[id] {
+			return
+		}
 		sum += weight
 		result.Signals = append(result.Signals, scoreDetail{ID: id, Label: label, Group: group, Weight: weight})
 	}
 	if sum == 0 && strings.Contains(name, "鱼") {
 		bump("name-fish", "昵称里有鱼", "name", 8)
 	}
-	sum = min(55, sum) + min(40, cleanerGroup(cleanerInvisible.Replace(sample.Signature), "sign", cleanerSIGN, &result.Signals))
+	sum = min(55, sum) + min(40, cleanerGroup(cleanerInvisible.Replace(sample.Signature), "sign", cleanerSIGN, &result.Signals, disabled))
 	{
 		level := 0
 		if sample.Level != nil {
@@ -287,11 +303,11 @@ func judgeCleaner(sample detectionSample, history []detectionSample, ctx cleaner
 		}
 	}
 	var best []scoreDetail
-	result.Text = scoreCleanerText(sample, &best)
+	result.Text = scoreCleanerText(sample, &best, disabled)
 	textSum := max(0, result.Text)
 	for _, prior := range history {
 		var clues []scoreDetail
-		score := scoreCleanerText(prior, &clues)
+		score := scoreCleanerText(prior, &clues, disabled)
 		textSum += max(0, score)
 		if score > result.Text || len(best) == 0 {
 			result.Text, best = score, clues
@@ -299,6 +315,20 @@ func judgeCleaner(sample detectionSample, history []detectionSample, ctx cleaner
 	}
 	sum += result.Text
 	result.Signals = append(result.Signals, best...)
+	for i, rule := range cfg.Custom {
+		for j := 0; j <= len(history); j++ {
+			comment := sample.Text
+			if j > 0 {
+				comment = history[j-1].Text
+			}
+			hit := rule.expression.FindString(cleanerInvisible.Replace(comment))
+			if hit != "" {
+				sum += rule.Weight
+				result.Signals = append(result.Signals, scoreDetail{ID: "custom-" + strconv.Itoa(i+1), Label: rule.Name, Group: "custom", Weight: rule.Weight, Hit: hit, Pattern: rule.Pattern})
+				break
+			}
+		}
+	}
 	if ctx.topCount >= 3 {
 		bump("repeat-page", "同页多条一级评论", "repeat", min(15, 5*(ctx.topCount-1)))
 	}
@@ -313,16 +343,16 @@ func judgeCleaner(sample detectionSample, history []detectionSample, ctx cleaner
 	}
 	result.total = sum
 	result.Raw = max(0, min(sum, 99))
-	addCleanerPrior(&result, ctx.priorPages)
+	addCleanerPrior(&result, ctx.priorPages, disabled)
 	return result
 }
 
-func addCleanerPrior(score *sourceScore, pages int) {
+func addCleanerPrior(score *sourceScore, pages int, disabled map[string]bool) {
 	bonus := 0
-	if pages >= 2 {
+	if pages >= 2 && !disabled["prior-pages"] {
 		bonus = min(30, 10+pages*6)
 		score.Signals = append(score.Signals, scoreDetail{ID: "prior-pages", Label: "其他页面历史记录", Group: "history", Weight: bonus})
-	} else if pages == 1 {
+	} else if pages == 1 && !disabled["prior-once"] {
 		bonus = 10
 		score.Signals = append(score.Signals, scoreDetail{ID: "prior-once", Label: "一个页面的历史记录", Group: "history", Weight: bonus})
 	}

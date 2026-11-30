@@ -75,6 +75,7 @@ func (a *app) protectionNames(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Owner string   `json:"owner"`
 		MIDs  []string `json:"mids"`
+		Scope string   `json:"scope"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		return err
@@ -93,9 +94,18 @@ func (a *app) protectionNames(w http.ResponseWriter, r *http.Request) error {
 	if !n.Logged || a.expired.Load() || req.Owner != num(n.MID) {
 		return errors.New("请确认当前登录账号")
 	}
-	rows, err := a.query(`SELECT DISTINCT CAST(p.mid AS TEXT) mid, coalesce(u.name,'') name
+	query := `SELECT DISTINCT CAST(p.mid AS TEXT) mid, coalesce(u.name,'') name
  FROM unblock_protection p LEFT JOIN users u USING(mid) WHERE p.owner=? AND p.until>?
- AND p.mid IN (SELECT value FROM json_each(?))`, n.MID, now(), ids)
+ AND p.mid IN (SELECT value FROM json_each(?))`
+	args := []any{n.MID, now(), ids}
+	if req.Scope == "manual" {
+		query = `SELECT CAST(p.mid AS TEXT) mid,coalesce(u.name,'') name
+ FROM manual_whitelist p LEFT JOIN users u USING(mid) WHERE p.owner=? AND p.mid IN (SELECT value FROM json_each(?))`
+		args = []any{n.MID, ids}
+	} else if req.Scope != "" && req.Scope != "protection" {
+		return errors.New("查询名单无效")
+	}
+	rows, err := a.query(query, args...)
 	if err != nil {
 		return err
 	}

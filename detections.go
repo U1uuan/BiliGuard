@@ -56,7 +56,7 @@ func (a *app) detections(w http.ResponseWriter, r *http.Request, owner, mid int6
 		return err
 	}
 	lastSync := a.integer(blackSyncKey(owner), 0)
-	rows, err := a.query(`WITH detected AS (
+	query := `WITH detected AS (
  SELECT CAST(c.rpid AS TEXT) rpid,CAST(c.mid AS TEXT) mid,u.name,v.bvid,v.title,c.body,c.posted,d.class,
  d.rules,d.keywords,d.reason,d.detected,d.rpid AS comment_id,
  coalesce(meta.version,0) rule_version, coalesce(meta.version,0)<>(SELECT max(id) FROM detection_versions) stale,
@@ -76,15 +76,34 @@ func (a *app) detections(w http.ResponseWriter, r *http.Request, owner, mid int6
  LEFT JOIN remote_blacklist b ON b.owner=? AND b.mid=c.mid
  WHERE (?=0 OR c.mid=?) AND (?='' OR d.class=?)
  )
- SELECT rpid,mid,name,bvid,title,body,posted,class,rules,keywords,reason,detected,block_state,protection,rule_version,stale,score,filter_hit
+ SELECT rpid,mid,name,bvid,title,body,posted,class,rules,keywords,reason,detected,block_state,protection,rule_version,stale,score,filter_hit,comment_id
  FROM detected d WHERE stale=? AND (?='' OR block_state=?)
  AND (?=0 OR EXISTS(SELECT 1 FROM json_each(?) picked
   WHERE (json_array_length(d.rules)=0 AND picked.value='none:'||d.class)
-  OR EXISTS(SELECT 1 FROM json_each(d.rules) rule WHERE picked.value='rule:'||rule.value)))
- ORDER BY detected DESC,comment_id DESC LIMIT 50 OFFSET ?`,
-		owner, lastSync, lastSync, owner, owner, owner, owner, owner, owner, now(), owner, mid, mid, verdict, verdict, q.Get("legacy") == "1", block, block, len(reasons), string(selected), offset)
+  OR EXISTS(SELECT 1 FROM json_each(d.rules) rule WHERE picked.value='rule:'||rule.value)))`
+	args := []any{owner, lastSync, lastSync, owner, owner, owner, owner, owner, owner, now(), owner, mid, mid, verdict, verdict, q.Get("legacy") == "1", block, block, len(reasons), string(selected)}
+	query, args = listSearch(r, "SELECT * FROM ("+query+")", args, []string{"mid", "name", "bvid", "rpid", "body", "title", "reason"})
+	if q.Get("selection") == "1" {
+		return a.writeDetectionSelection(w, r, owner, query, args)
+	}
+	order := "detected DESC,comment_id DESC"
+	if q.Get("sort") == "score" {
+		order = "score DESC," + order
+	}
+	return a.sendList(w, r, query, order, args, offset)
+}
+
+func (a *app) writeDetectionSelection(w http.ResponseWriter, r *http.Request, owner int64, query string, args []any) error {
+	if owner <= 0 || r.URL.Query().Get("owner") != num(owner) || a.expired.Load() {
+		return errors.New("请确认当前登录账号")
+	}
+	rows, err := a.query("SELECT DISTINCT mid FROM ("+query+") WHERE stale=0 AND protection='' AND block_state<>'blocked' ORDER BY mid", args...)
 	if err != nil {
 		return err
 	}
-	return send(w, rows)
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row["mid"].(string))
+	}
+	return send(w, ids)
 }

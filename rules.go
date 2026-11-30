@@ -30,6 +30,9 @@ func recordComment(tx *sql.Tx, aid, root int64, c comment) (bool, error) {
 		return false, err
 	}
 	count, err := r.RowsAffected()
+	if err == nil && count != 0 && root != 0 {
+		err = indexCallout(tx, c.ID, aid, c.Content.Message)
+	}
 	return count != 0, err
 }
 
@@ -60,7 +63,7 @@ func reconsiderCandidate(tx *sql.Tx, mid, version int64) error {
 	return err
 }
 
-func rescoreScanPage(tx *sql.Tx, aid int64, authors map[int64]bool) error {
+func rescoreScanPage(tx *sql.Tx, aid int64, authors map[int64]bool, previous *map[int64]int) error {
 	if len(authors) == 0 {
 		return nil
 	}
@@ -73,28 +76,41 @@ func rescoreScanPage(tx *sql.Tx, aid int64, authors map[int64]bool) error {
 		return err
 	}
 	for mid := range callouts {
-		authors[mid] = true
+		if callouts[mid] != (*previous)[mid] {
+			authors[mid] = true
+		}
 	}
+	for mid := range *previous {
+		if callouts[mid] == 0 {
+			authors[mid] = true
+		}
+	}
+	*previous = callouts
 	for mid := range authors {
-		data, err := d.loadAccount(mid, detectionSample{})
-		if err != nil {
-			return err
-		}
-		scores, err := d.scoreAccount(data)
-		if err != nil {
-			return err
-		}
-		for video, page := range data.pages {
-			for _, c := range page.comments {
-				id, _ := strconv.ParseInt(c.CommentID, 10, 64)
-				if err = saveDetection(tx, id, cleanerEvidence(d.version, c.Text, scores[video])); err != nil {
-					return err
-				}
-			}
-		}
-		if err = reconsiderCandidate(tx, mid, d.version); err != nil {
+		if err = d.rescoreAuthor(mid); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *cleanerEvaluation) rescoreAuthor(mid int64) error {
+	tx := d.tx
+	data, err := d.loadAccount(mid, detectionSample{})
+	if err != nil {
+		return err
+	}
+	scores, err := d.scoreAccount(data)
+	if err != nil {
+		return err
+	}
+	for video, page := range data.pages {
+		for _, c := range page.comments {
+			id, _ := strconv.ParseInt(c.CommentID, 10, 64)
+			if err = saveDetection(tx, id, cleanerEvidence(d.version, c.Text, scores[video])); err != nil {
+				return err
+			}
+		}
+	}
+	return reconsiderCandidate(tx, mid, d.version)
 }
