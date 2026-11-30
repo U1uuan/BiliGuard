@@ -110,9 +110,15 @@ func TestCleanerRecheckUsesCalloutsAndRawPageHistory(t *testing.T) {
 	mustExec(t, a.db, "INSERT INTO users VALUES(10,'水面',''),(11,'评论者',''),(12,'普通用户','')")
 	mustExec(t, a.db, "INSERT INTO detection_profiles(mid,level) VALUES(10,4),(11,4),(12,4)")
 	mustExec(t, a.db, `INSERT INTO comments VALUES
-	   (100,1,10,0,'本鲸想了很久。','',1),(101,1,11,100,'回复 @水面：你是AI吧','',1),
+	   (100,1,10,0,'本鲸想了很久。','',1),
 	   (102,2,10,0,'本鲸想了很久。','',1),(103,3,10,0,'本鲸想了很久。','',1),
 	   (104,3,12,0,'本账号由程序托管。','',1)`)
+	var reply comment
+	reply.ID, reply.MID, reply.Root, reply.Posted = 101, 11, 100, 1
+	reply.Content.Message = "回复 @水面：你是AI吧"
+	if err := a.tx(ctx, func(tx *sql.Tx) error { _, err := recordComment(tx, 1, 100, reply); return err }); err != nil {
+		t.Fatal(err)
+	}
 	mustExec(t, a.db, "INSERT INTO detection_results SELECT rpid,'AI_CONFIRMED','[]','[]','旧分类',1 FROM comments")
 	req := httptest.NewRequest("POST", "/api/detections/recheck", strings.NewReader(`{}`))
 	req.Header.Set("Content-Type", "application/json")

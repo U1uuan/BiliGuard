@@ -27,8 +27,10 @@ type app struct {
 	b              *bili
 	accounts       sync.Mutex
 	expired        atomic.Bool
+	authEpoch      atomic.Uint64
 	autoArmed      atomic.Bool
 	followError    atomic.Pointer[string]
+	cookieError    atomic.Pointer[string]
 	followFailures int
 	nextFollow     time.Time
 	followWake     chan struct{}
@@ -41,6 +43,7 @@ type app struct {
 	cpuTime        time.Duration
 	cpuSampled     time.Time
 	cpuPercent     float64
+	stop           context.CancelFunc
 }
 
 func newApp(s *store, b *bili) *app {
@@ -66,6 +69,28 @@ func (a *app) run(ctx context.Context) *sync.WaitGroup {
 		wg.Add(1)
 		go func() { defer wg.Done(); work() }()
 	}
+	start(func() { a.runAvatarChecks(ctx) })
+	start(func() { a.runSessionRefresh(ctx) })
+	start(func() {
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				var id int64
+				err := a.db.QueryRowContext(ctx, "SELECT id FROM detection_runs WHERE status='running' ORDER BY id DESC LIMIT 1").Scan(&id)
+				if err != nil {
+					continue
+				}
+				if err := a.previewBatch(ctx, id); err != nil && ctx.Err() == nil {
+					a.logError(err)
+					_, _ = a.db.ExecContext(ctx, "UPDATE detection_runs SET status='failed' WHERE id=? AND status='running'", id)
+				}
+			}
+		}
+	})
 	start(func() {
 		tick := time.NewTicker(30 * time.Second)
 		defer tick.Stop()
@@ -110,6 +135,9 @@ func (a *app) run(ctx context.Context) *sync.WaitGroup {
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
 		for {
+			if err := a.pollTracking(ctx); err != nil && ctx.Err() == nil {
+				a.logError(err)
+			}
 			if err := a.pollRanking(ctx); err != nil && ctx.Err() == nil {
 				a.logError(err)
 			}
@@ -124,13 +152,8 @@ func (a *app) run(ctx context.Context) *sync.WaitGroup {
 		tick := time.NewTicker(time.Hour)
 		defer tick.Stop()
 		for {
-			var last int64
-			if err := a.db.QueryRow("SELECT coalesce(max(time),0) FROM operation_logs WHERE action='数据库备份'").Scan(&last); err != nil {
+			if err := a.maintain(ctx); err != nil && ctx.Err() == nil {
 				a.logError(err)
-			} else if now()-last >= 86400 && ctx.Err() == nil {
-				if err := a.backup(); err != nil {
-					a.logError(err)
-				}
 			}
 			select {
 			case <-ctx.Done():
@@ -154,9 +177,10 @@ func (a *app) autoOne(ctx context.Context) {
  AND NOT EXISTS(SELECT 1 FROM follow_whitelist WHERE owner=? AND mid=c.mid)
  AND NOT EXISTS(SELECT 1 FROM manual_whitelist WHERE owner=? AND mid=c.mid)
  AND NOT EXISTS(SELECT 1 FROM unblock_protection WHERE owner=? AND mid=c.mid AND until>?)
+ AND NOT EXISTS(SELECT 1 FROM candidate_reviews WHERE owner=? AND mid=c.mid)
  AND NOT EXISTS(SELECT 1 FROM account_actions WHERE owner=? AND mid=c.mid
   AND (action='block' OR action='unblock' AND auto=1 AND status='verified'))
- ORDER BY c.detected,c.mid LIMIT 1`, n.MID, n.MID, n.MID, n.MID, n.MID, now(), n.MID).Scan(&mid)
+ ORDER BY c.detected,c.mid LIMIT 1`, n.MID, n.MID, n.MID, n.MID, n.MID, now(), n.MID, n.MID).Scan(&mid)
 	if err == nil {
 		a.changeRelation(ctx, n.MID, mid, "block", false, true)
 	}
@@ -203,12 +227,14 @@ func runMain() error {
 		return err
 	}
 	defer s.db.Close()
+	defer s.reader.Close()
 	a := newApp(s, newBili())
 	if n, _, e := a.session(); e == nil && n.Logged {
 		a.setFollowError("程序重启，正在重新校验完整关注名单")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	a.stop = cancel
 	server := &http.Server{Handler: a.handler(listener.Addr().String(), http.FileServerFS(static)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	bg := a.run(ctx)
 	stopped := make(chan error, 1)

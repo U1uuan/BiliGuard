@@ -163,7 +163,7 @@ func TestBlacklistMigrationPreservesRemoteList(t *testing.T) {
 	}
 	defer upgraded.db.Close()
 	a := newApp(upgraded, newBili())
-	assertCount(t, a, "PRAGMA user_version", 6)
+	assertCount(t, a, "PRAGMA user_version", 7)
 	assertCount(t, a, "SELECT count(*) FROM remote_blacklist", 1)
 	assertCount(t, a, "SELECT count(*) FROM blacklist_retention", 0)
 	backups, err := filepath.Glob(filepath.Join(dir, "backups", "before-blacklist-v6-*.db"))

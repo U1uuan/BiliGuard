@@ -31,9 +31,11 @@ func blacklistFull(err error) bool {
 }
 
 type credential struct {
-	Session string
-	CSRF    string
-	UID     string
+	Session        string
+	CSRF           string
+	UID            string
+	RefreshToken   string `json:",omitempty"`
+	PendingConfirm string `json:",omitempty"`
 }
 type profile struct {
 	MID   int64  `json:"mid"`
@@ -53,42 +55,46 @@ type nav struct {
 }
 type bili struct {
 	api, passport string
+	web           string
 	http          *http.Client
 	gate          chan struct{}
 	next          time.Time
 }
 
 func newBili() *bili {
-	return &bili{api: "https://api.bilibili.com", passport: "https://passport.bilibili.com", http: &http.Client{
+	return &bili{api: "https://api.bilibili.com", passport: "https://passport.bilibili.com", web: "https://www.bilibili.com", http: &http.Client{
 		Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, gate: make(chan struct{}, 1)}
 }
 func (b *bili) request(ctx context.Context, c credential, interval time.Duration, domain, endpoint string, query, form url.Values, result any) ([]*http.Cookie, error) {
 	return b.requestBefore(ctx, c, interval, domain, endpoint, query, form, result, time.Time{})
 }
-func (b *bili) requestBefore(ctx context.Context, c credential, interval time.Duration, domain, endpoint string, query, form url.Values, result any, deadline time.Time) ([]*http.Cookie, error) {
+
+type biliReservationKey struct{}
+
+func (b *bili) reserve(ctx context.Context) (context.Context, func(), error) {
 	select {
 	case b.gate <- struct{}{}:
+		return context.WithValue(ctx, biliReservationKey{}, b), func() { <-b.gate }, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return ctx, nil, ctx.Err()
 	}
-	defer func() { <-b.gate }()
-	if !deadline.IsZero() && b.next.After(deadline) {
-		return nil, errRelationCheckOld
-	}
-	if delay := time.Until(b.next); delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+}
+
+func (b *bili) requestBefore(ctx context.Context, c credential, interval time.Duration, domain, endpoint string, query, form url.Values, result any, deadline time.Time) ([]*http.Cookie, error) {
+	if ctx.Value(biliReservationKey{}) != b {
+		_, release, err := b.reserve(ctx)
+		if err != nil {
+			return nil, err
 		}
+		defer release()
 	}
-	if !deadline.IsZero() && time.Now().After(deadline) {
-		return nil, errRelationCheckOld
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	b.next = time.Now().Add(interval)
+	if err := b.waitSlot(ctx, interval, deadline); err != nil {
+		return nil, err
+	}
 	method := http.MethodGet
 	var body io.Reader
 	if form != nil {
@@ -99,17 +105,10 @@ func (b *bili) requestBefore(ctx context.Context, c credential, interval time.Du
 	if err != nil {
 		return nil, errors.New("创建 B 站请求失败")
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("Accept", "application/json")
+	biliHeaders(req, c)
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", "https://www.bilibili.com")
-	}
-	if c.Session != "" {
-		req.AddCookie(&http.Cookie{Name: "SESSDATA", Value: c.Session})
-		req.AddCookie(&http.Cookie{Name: "bili_jct", Value: c.CSRF})
-		req.AddCookie(&http.Cookie{Name: "DedeUserID", Value: c.UID})
 	}
 	resp, err := b.http.Do(req)
 	if err != nil {
@@ -145,6 +144,37 @@ func (b *bili) requestBefore(ctx context.Context, c credential, interval time.Du
 		return nil, errors.New("B 站数据格式异常")
 	}
 	return resp.Cookies(), nil
+}
+
+func (b *bili) waitSlot(ctx context.Context, interval time.Duration, deadline time.Time) error {
+	if !deadline.IsZero() && b.next.After(deadline) {
+		return errRelationCheckOld
+	}
+	if delay := time.Until(b.next); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if !deadline.IsZero() && time.Now().After(deadline) {
+		return errRelationCheckOld
+	}
+	b.next = time.Now().Add(interval)
+	return nil
+}
+
+func biliHeaders(req *http.Request, c credential) {
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", "https://www.bilibili.com/")
+	req.Header.Set("Accept", "application/json")
+	if c.Session != "" {
+		req.AddCookie(&http.Cookie{Name: "SESSDATA", Value: c.Session})
+		req.AddCookie(&http.Cookie{Name: "bili_jct", Value: c.CSRF})
+		req.AddCookie(&http.Cookie{Name: "DedeUserID", Value: c.UID})
+	}
 }
 func (b *bili) read(ctx context.Context, c credential, d time.Duration, endpoint string, q url.Values, out any) error {
 	_, err := b.request(ctx, c, d, b.api, endpoint, q, nil, out)

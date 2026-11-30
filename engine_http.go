@@ -34,12 +34,12 @@ func saveDetectionMeta(tx *sql.Tx, rpid int64, e evidence) error {
 }
 
 func (a *app) detectorSettings(w http.ResponseWriter, _ *http.Request) error {
-	version, err := detectionVersion(a.db)
+	version, cfg, err := loadRuleConfiguration(a.db)
 	if err != nil {
 		return err
 	}
 	return send(w, map[string]any{"version": version, "source": cleanerSource, "commit": cleanerRevision,
-		"threshold": cleanerThreshold, "rules": engineCatalog()})
+		"threshold": cfg.Threshold, "config": cfg, "rules": engineCatalog()})
 }
 
 func (a *app) debugStoredComment(w http.ResponseWriter, r *http.Request) error {

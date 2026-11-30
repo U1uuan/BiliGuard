@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 var (
@@ -16,22 +17,24 @@ type cleanerPage struct {
 	comments []detectionSample
 }
 type cleanerAccount struct {
-	mid    int64
-	sample detectionSample
-	pages  map[int64]*cleanerPage
+	mid          int64
+	sample       detectionSample
+	pages        map[int64]*cleanerPage
+	fingerprints []commentFingerprint
 }
 type cleanerEvaluation struct {
 	tx       *sql.Tx
 	version  int64
+	config   ruleConfiguration
 	callouts map[int64]map[int64]int
 }
 
 func newCleanerEvaluation(tx *sql.Tx) (*cleanerEvaluation, error) {
-	version, err := detectionVersion(tx)
+	version, config, err := loadRuleConfiguration(tx)
 	if err != nil {
 		return nil, err
 	}
-	return &cleanerEvaluation{tx: tx, version: version, callouts: make(map[int64]map[int64]int)}, nil
+	return &cleanerEvaluation{tx: tx, version: version, config: config, callouts: make(map[int64]map[int64]int)}, nil
 }
 
 func (d *cleanerEvaluation) loadAccount(mid int64, sample detectionSample) (cleanerAccount, error) {
@@ -53,6 +56,12 @@ func (d *cleanerEvaluation) loadAccount(mid int64, sample detectionSample) (clea
 	if err = loadDetectionProfile(d.tx, mid, &a.sample); err != nil {
 		return a, err
 	}
+	if d.config.Avatar && a.sample.AvatarBlue == nil {
+		err = d.tx.QueryRow("SELECT av.blue FROM detection_avatars av JOIN users u USING(mid) WHERE av.mid=? AND av.face=u.face", mid).Scan(&a.sample.AvatarBlue)
+		if err != nil && err != sql.ErrNoRows {
+			return a, err
+		}
+	}
 	rows, err := d.tx.Query(`SELECT c.aid,CAST(c.rpid AS TEXT),c.body,c.root<>0,v.mid=c.mid
  FROM comments c JOIN videos v USING(aid) WHERE c.mid=? ORDER BY c.aid,c.rpid`, mid)
 	if err != nil {
@@ -72,87 +81,125 @@ func (d *cleanerEvaluation) loadAccount(mid int64, sample detectionSample) (clea
 			a.pages[aid] = &cleanerPage{isUP: isUP, comments: []detectionSample{c}}
 		}
 	}
-	return a, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err == nil && d.config.Fingerprints {
+		a.fingerprints, err = loadFingerprints(d.tx, mid)
+	}
+	return a, err
 }
 
 func (d *cleanerEvaluation) pageCallouts(aid int64) (map[int64]int, error) {
 	if counts, ok := d.callouts[aid]; ok {
 		return counts, nil
 	}
-	var hasReplies bool
-	if err := d.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM comments WHERE aid=? AND root<>0)", aid).Scan(&hasReplies); err != nil {
+	counts := make(map[int64]int)
+	rows, err := d.tx.Query(`WITH targets AS (
+ SELECT c.mid author,CASE WHEN x.target_name='' THEN root.mid ELSE (
+ SELECT named.mid FROM users u JOIN comments named ON named.mid=u.mid AND named.aid=x.aid
+ WHERE u.name=x.target_name ORDER BY named.rpid DESC LIMIT 1) END AS target
+ FROM cleaner_callout_replies x JOIN comments c ON c.rpid=x.rpid
+ LEFT JOIN comments root ON root.rpid=c.root AND root.aid=c.aid WHERE x.aid=?
+ ) SELECT target,count(DISTINCT author) FROM targets WHERE target<>author GROUP BY target`, aid)
+	if err != nil {
 		return nil, err
 	}
-	counts := make(map[int64]int)
-	if hasReplies {
-		rows, err := d.tx.Query(`SELECT c.rpid,c.mid,u.name,c.root,CASE WHEN c.root<>0 THEN c.body ELSE '' END
- FROM comments c JOIN users u USING(mid) WHERE c.aid=? ORDER BY c.rpid`, aid)
-		if err != nil {
+	defer rows.Close()
+	for rows.Next() {
+		var mid int64
+		var count int
+		if err := rows.Scan(&mid, &count); err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		type reply struct {
-			mid, root int64
-			text      string
-		}
-		var replies []reply
-		byID := make(map[int64]int64)
-		byName := make(map[string]int64)
-		for rows.Next() {
-			var c reply
-			var id int64
-			var name string
-			if err = rows.Scan(&id, &c.mid, &name, &c.root, &c.text); err != nil {
-				return nil, err
-			}
-			byID[id] = c.mid
-			if name != "" {
-				byName[name] = c.mid
-			}
-			if c.root != 0 {
-				replies = append(replies, c)
-			}
-		}
-		if err = rows.Err(); err != nil {
-			return nil, err
-		}
-		distinct := make(map[[2]int64]bool)
-		for _, c := range replies {
-			target := byID[c.root]
-			text := cleanerInvisible.Replace(c.text)
-			if m := cleanerReply.FindStringSubmatch(text); m != nil {
-				target, text = byName[m[1]], m[2]
-			}
-			pair := [2]int64{target, c.mid}
-			if target != 0 && target != c.mid && !distinct[pair] && cleanerCallout.MatchString(text) {
-				counts[target]++
-				distinct[pair] = true
-			}
-		}
+		counts[mid] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	d.callouts[aid] = counts
 	return counts, nil
 }
 
+func indexCallout(tx *sql.Tx, rpid, aid int64, body string) error {
+	text := cleanerInvisible.Replace(body)
+	target := ""
+	if m := cleanerReply.FindStringSubmatch(text); m != nil {
+		target, text = m[1], m[2]
+	}
+	if !cleanerCallout.MatchString(text) {
+		return nil
+	}
+	_, err := tx.Exec("INSERT INTO cleaner_callout_replies VALUES(?,?,?)", rpid, aid, target)
+	return err
+}
+
+func seedCleanerCallouts(tx *sql.Tx) error {
+	var seeded bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM settings WHERE key='cleaner_callouts_indexed')").Scan(&seeded); err != nil || seeded {
+		return err
+	}
+	type reply struct {
+		rpid, aid int64
+		body      string
+	}
+	var cursor int64
+	for {
+		rows, err := tx.Query("SELECT rpid,aid,body FROM comments WHERE root<>0 AND rpid>? ORDER BY rpid LIMIT 512", cursor)
+		if err != nil {
+			return err
+		}
+		var batch []reply
+		for rows.Next() {
+			var r reply
+			if err = rows.Scan(&r.rpid, &r.aid, &r.body); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, r)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, r := range batch {
+			if err = indexCallout(tx, r.rpid, r.aid, r.body); err != nil {
+				return err
+			}
+		}
+		cursor = batch[len(batch)-1].rpid
+	}
+	_, err := tx.Exec("INSERT INTO settings VALUES('cleaner_callouts_indexed','1')")
+	return err
+}
+
 func (d *cleanerEvaluation) scoreAccount(a cleanerAccount) (map[int64]sourceScore, error) {
 	scores := make(map[int64]sourceScore, len(a.pages))
 	rawHits := 0
+	repeated := repeatedFingerprints(a.fingerprints)
 	for aid, page := range a.pages {
 		score, err := d.scoreRawPage(a.sample, a.mid, aid, page)
 		if err != nil {
 			return nil, err
 		}
-		if score.Raw >= cleanerThreshold {
+		if score.Raw >= d.config.Threshold {
 			rawHits++
+		}
+		if repeated[aid] && score.Text >= 20 {
+			score.total += 8
+			score.Signals = append(score.Signals, scoreDetail{ID: "fingerprint", Label: "跨视频重复或高度相似的评论", Group: "history", Weight: 8})
 		}
 		scores[aid] = score
 	}
 	for aid, score := range scores {
 		prior := rawHits
-		if score.Raw >= cleanerThreshold {
+		if score.Raw >= d.config.Threshold {
 			prior--
 		}
-		addCleanerPrior(&score, prior)
+		addCleanerPrior(&score, prior, d.config.disabled)
 		scores[aid] = score
 	}
 	return scores, nil
@@ -160,7 +207,7 @@ func (d *cleanerEvaluation) scoreAccount(a cleanerAccount) (map[int64]sourceScor
 
 func (d *cleanerEvaluation) scoreRawPage(sample detectionSample, mid, aid int64, page *cleanerPage) (sourceScore, error) {
 	cleanerCtx := cleanerContext{isUP: page.isUP}
-	if aid > 0 && mid > 0 {
+	if aid != 0 && mid > 0 {
 		callouts, err := d.pageCallouts(aid)
 		if err != nil {
 			return sourceScore{}, err
@@ -177,7 +224,7 @@ func (d *cleanerEvaluation) scoreRawPage(sample detectionSample, mid, aid int64,
 			other = append(other, detectionSample{Text: c.Text, IsReply: c.IsReply, Nickname: sample.Nickname})
 		}
 	}
-	return judgeCleaner(sample, other, cleanerCtx), nil
+	return evaluateCleaner(sample, other, cleanerCtx, d.config), nil
 }
 
 func (d *cleanerEvaluation) debugSample(sample detectionSample) (evidence, error) {
@@ -187,7 +234,11 @@ func (d *cleanerEvaluation) debugSample(sample detectionSample) (evidence, error
 		return evidence{}, err
 	}
 	var aid int64
-	if key, ok := videoKey(sample.Video); ok {
+	if strings.HasPrefix(sample.Video, "动态 ") {
+		if id, err := strconv.ParseInt(strings.TrimPrefix(sample.Video, "动态 "), 10, 64); err == nil && id > 0 {
+			aid = -id
+		}
+	} else if key, ok := videoKey(sample.Video); ok {
 		val := key.Get("aid")
 		if val != "" {
 			aid, _ = strconv.ParseInt(val, 10, 64)

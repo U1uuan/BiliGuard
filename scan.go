@@ -6,29 +6,37 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type video struct {
-	AID       int64  `json:"aid,string"`
-	BVID      string `json:"bvid"`
-	Title     string `json:"title"`
-	MID       int64  `json:"mid,string"`
-	Published int64  `json:"published"`
-	Expected  int    `json:"expected"`
+	AID         int64  `json:"aid,string"`
+	BVID        string `json:"bvid"`
+	Title       string `json:"title"`
+	MID         int64  `json:"mid,string"`
+	Published   int64  `json:"published"`
+	Expected    int    `json:"expected"`
+	Uploader    string `json:"uploader,omitempty"`
+	Scanned     bool   `json:"scanned,omitempty"`
+	CommentOID  int64  `json:"comment_oid,string,omitempty"`
+	CommentType int    `json:"comment_type,omitempty"`
 }
 type remoteVideo struct {
-	AID    int64  `json:"aid"`
-	BVID   string `json:"bvid"`
-	Title  string `json:"title"`
-	Posted int64  `json:"pubdate"`
-	MID    int64  `json:"mid"`
-	Author string `json:"author"`
-	Owner  struct {
-		MID int64 `json:"mid"`
+	AID     int64  `json:"aid"`
+	BVID    string `json:"bvid"`
+	Title   string `json:"title"`
+	Posted  int64  `json:"pubdate"`
+	Created int64  `json:"created"`
+	MID     int64  `json:"mid"`
+	Author  string `json:"author"`
+	Owner   struct {
+		MID  int64  `json:"mid"`
+		Name string `json:"name"`
 	} `json:"owner"`
 	Stat struct {
 		Reply int `json:"reply"`
@@ -37,6 +45,8 @@ type remoteVideo struct {
 
 var bvidPattern = regexp.MustCompile(`^BV[0-9A-Za-z]{10}$`)
 var avidPattern = regexp.MustCompile(`(?i)^(av)?([0-9]{1,18})$`)
+var shareLinkPattern = regexp.MustCompile(`https?://[^\s\x{3000}<>，。！？；、【】（）]+`)
+var shareIDPattern = regexp.MustCompile(`\b(BV[0-9A-Za-z]{10}|[aA][vV][0-9]{1,18})\b`)
 
 func videoKey(input string) (url.Values, bool) {
 	if strings.Contains(input, "://") {
@@ -55,47 +65,141 @@ func videoKey(input string) (url.Values, bool) {
 	return nil, false
 }
 func (a *app) search(ctx context.Context, input string) ([]video, error) {
+	videos, _, err := a.searchPage(ctx, input, 1, 0)
+	return videos, err
+}
+
+func (a *app) searchPage(ctx context.Context, input string, page int, uploader int64) ([]video, int, error) {
 	_, c, err := a.session()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	interval := a.interval(800)
 	q, found := videoKey(input)
+	if !found && uploader == 0 {
+		for _, link := range shareLinkPattern.FindAllString(input, 8) {
+			link = strings.TrimRight(link, ")]}\",.!?")
+			if q, found = videoKey(link); found {
+				break
+			}
+			uri, e := url.Parse(link)
+			if e == nil && uri.Host == "b23.tv" && uri.User == nil {
+				q, err = a.resolveShortVideo(ctx, uri)
+				if err != nil {
+					return nil, 0, err
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			if id := shareIDPattern.FindString(input); id != "" {
+				q, found = videoKey(id)
+			}
+		}
+	}
 	var remote []remoteVideo
-	if found {
+	pages := 1
+	if uploader > 0 {
+		n, e := a.b.identity(ctx, c, interval)
+		if e != nil && !signedOut(e) {
+			return nil, 0, e
+		}
+		q = url.Values{"mid": {num(uploader)}, "pn": {strconv.Itoa(page)}, "ps": {"20"}, "order": {"pubdate"}}
+		if err = sign(q, n); err != nil {
+			return nil, 0, err
+		}
+		var results struct {
+			List struct {
+				Videos []remoteVideo `json:"vlist"`
+			} `json:"list"`
+			Page struct {
+				Count int `json:"count"`
+			} `json:"page"`
+		}
+		err = a.b.read(ctx, c, interval, "/x/space/wbi/arc/search", q, &results)
+		remote = results.List.Videos
+		pages = max(1, (results.Page.Count+19)/20)
+	} else if found {
 		var v remoteVideo
 		if err = a.b.read(ctx, c, interval, "/x/web-interface/view", q, &v); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		remote = []remoteVideo{v}
 	} else if input == "" {
 		var r struct {
-			List []remoteVideo `json:"list"`
+			List   []remoteVideo `json:"list"`
+			NoMore bool          `json:"no_more"`
 		}
-		err = a.b.read(ctx, c, interval, "/x/web-interface/popular", url.Values{"pn": {"1"}, "ps": {"20"}}, &r)
+		err = a.b.read(ctx, c, interval, "/x/web-interface/popular", url.Values{"pn": {strconv.Itoa(page)}, "ps": {"20"}}, &r)
 		remote = r.List
+		pages = page
+		if !r.NoMore && len(remote) > 0 {
+			pages++
+		}
 	} else {
 		if strings.Contains(input, "://") {
-			return nil, errors.New("请输入 B 站视频的完整链接、BV 号或 AV 号")
+			return nil, 0, errors.New("请输入 B 站视频链接、分享文案、BV 号或 AV 号")
 		}
 		n, e := a.b.identity(ctx, c, interval)
 		if e != nil && !signedOut(e) {
-			return nil, e
+			return nil, 0, e
 		}
-		q = url.Values{"search_type": {"video"}, "keyword": {input}, "page": {"1"}}
+		q = url.Values{"search_type": {"video"}, "keyword": {input}, "page": {strconv.Itoa(page)}}
 		if err = sign(q, n); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		var r struct {
-			Result []remoteVideo `json:"result"`
+			Result   []remoteVideo `json:"result"`
+			NumPages int           `json:"numPages"`
 		}
 		err = a.b.read(ctx, c, interval, "/x/web-interface/wbi/search/type", q, &r)
 		remote = r.Result
+		pages = max(1, r.NumPages)
 	}
+	if err != nil {
+		return nil, 0, err
+	}
+	items := scanVideos(remote)
+	return items, min(1000, pages), a.markScanned(ctx, items)
+}
+
+func (a *app) markScanned(ctx context.Context, items []video) error {
+	for i := range items {
+		if err := a.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scan_tasks WHERE aid=? AND (status='done' OR primary_done=1 OR EXISTS(SELECT 1 FROM comments WHERE aid=?)))", items[i].AID, items[i].AID).Scan(&items[i].Scanned); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *app) resolveShortVideo(ctx context.Context, uri *url.URL) (url.Values, error) {
+	if uri.Scheme != "https" && uri.Scheme != "http" || uri.Host != "b23.tv" || uri.User != nil || uri.Path == "" {
+		return nil, errors.New("B 站短链格式无效")
+	}
+	uri.Scheme = "https"
+	uri.RawQuery = ""
+	uri.Fragment = ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	return scanVideos(remote), nil
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	client := *a.b.http
+	client.Jar = nil
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("无法读取 B 站短链")
+	}
+	defer resp.Body.Close()
+	target, err := resp.Location()
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 && target.Scheme == "https" && target.User == nil {
+		if key, ok := videoKey(target.String()); ok {
+			return key, nil
+		}
+	}
+	return nil, errors.New("短链未直接指向 B 站视频")
 }
 
 func scanVideos(remote []remoteVideo) []video {
@@ -109,7 +213,15 @@ func scanVideos(remote []remoteVideo) []video {
 			mid = v.MID
 		}
 		title := strings.NewReplacer("<em class=\"keyword\">", "", "</em>", "").Replace(v.Title)
-		output = append(output, video{v.AID, v.BVID, title, mid, v.Posted, v.Stat.Reply})
+		uploader := v.Owner.Name
+		if uploader == "" {
+			uploader = v.Author
+		}
+		published := v.Posted
+		if published == 0 {
+			published = v.Created
+		}
+		output = append(output, video{AID: v.AID, BVID: v.BVID, Title: title, MID: mid, Published: published, Expected: v.Stat.Reply, Uploader: uploader})
 	}
 	return output
 }
@@ -176,22 +288,54 @@ func readReplies(page replyPage) ([]comment, error) {
 }
 
 func (a *app) scan(ctx context.Context, id, aid int64) error {
+	epoch := a.authEpoch.Load()
 	_, c, err := a.session()
 	if err != nil {
 		return err
 	}
+	refreshCredentials := func() (bool, error) {
+		nextEpoch := a.authEpoch.Load()
+		if nextEpoch == epoch {
+			return false, nil
+		}
+		_, next, err := a.session()
+		if err != nil {
+			return false, err
+		}
+		if next.UID != c.UID {
+			return false, errors.New("登录账号已变更，请继续扫描以更新会话")
+		}
+		c, epoch = next, nextEpoch
+		return true, nil
+	}
 	var cursor string
 	var done bool
-	if err = a.db.QueryRow("SELECT cursor,primary_done FROM scan_tasks WHERE id=?", id).Scan(&cursor, &done); err != nil {
+	var callouts map[int64]int
+	oid, commentType := aid, 1
+	if aid < 0 {
+		if err = a.db.QueryRowContext(ctx, "SELECT oid,comment_type FROM dynamic_targets WHERE aid=?", aid).Scan(&oid, &commentType); err != nil {
+			return err
+		}
+	}
+	if err = a.db.QueryRowContext(ctx, "SELECT cursor,primary_done FROM scan_tasks WHERE id=?", id).Scan(&cursor, &done); err != nil {
 		return err
 	}
 	if !done {
-		identity, err := a.b.identity(ctx, c, a.interval(800))
-		if err != nil && !(signedOut(err) && c.Session == "") {
-			return err
-		}
+		var identity nav
+		var refreshed time.Time
 		for !done {
-			q := url.Values{"oid": {num(aid)}, "type": {"1"}, "mode": {"2"}}
+			changed, err := refreshCredentials()
+			if err != nil {
+				return err
+			}
+			if changed || time.Since(refreshed) >= 10*time.Minute {
+				identity, err = a.b.identity(ctx, c, a.interval(800))
+				if err != nil && !(signedOut(err) && c.Session == "") {
+					return err
+				}
+				refreshed = time.Now()
+			}
+			q := url.Values{"oid": {num(oid)}, "type": {strconv.Itoa(commentType)}, "mode": {"2"}}
 			pager, _ := json.Marshal(map[string]string{"offset": cursor})
 			q.Set("pagination_str", string(pager))
 			if err = sign(q, identity); err != nil {
@@ -261,7 +405,7 @@ func (a *app) scan(ctx context.Context, id, aid int64) error {
 						}
 					}
 				}
-				if e = rescoreScanPage(tx, aid, authors); e != nil {
+				if e = rescoreScanPage(tx, aid, authors, &callouts); e != nil {
 					return e
 				}
 				if _, e = tx.Exec("UPDATE scan_tasks SET cursor=?,primary_done=?,expected=max(expected,?),updated=? WHERE id=?", next, done, page.Cursor.Total, now(), id); e != nil {
@@ -276,6 +420,9 @@ func (a *app) scan(ctx context.Context, id, aid int64) error {
 		}
 	}
 	for {
+		if _, err := refreshCredentials(); err != nil {
+			return err
+		}
 		var root int64
 		var pn int
 		err = a.db.QueryRow("SELECT root,next_page FROM scan_threads WHERE task=? AND done=0 ORDER BY root LIMIT 1", id).Scan(&root, &pn)
@@ -286,7 +433,7 @@ func (a *app) scan(ctx context.Context, id, aid int64) error {
 			return err
 		}
 		var page replyPage
-		q := url.Values{"oid": {num(aid)}, "type": {"1"}, "root": {num(root)}, "pn": {strconv.Itoa(pn)}, "ps": {"20"}}
+		q := url.Values{"oid": {num(oid)}, "type": {strconv.Itoa(commentType)}, "root": {num(root)}, "pn": {strconv.Itoa(pn)}, "ps": {"20"}}
 		if err = a.b.read(ctx, c, a.interval(800), "/x/v2/reply/reply", q, &page); err != nil {
 			return err
 		}
@@ -314,7 +461,7 @@ func (a *app) scan(ctx context.Context, id, aid int64) error {
 					authors[item.MID] = true
 				}
 			}
-			if e = rescoreScanPage(tx, aid, authors); e != nil {
+			if e = rescoreScanPage(tx, aid, authors, &callouts); e != nil {
 				return e
 			}
 			missing := 0
@@ -347,15 +494,43 @@ func (a *app) queue(ctx context.Context, videos []video) error {
 func queueVideos(tx *sql.Tx, videos []video, origin string) (int64, error) {
 	var added int64
 	for _, v := range videos {
-		if v.AID <= 0 || !bvidPattern.MatchString(v.BVID) || len(v.Title) > 1000 || v.Expected < 0 {
+		regular := v.AID > 0 && bvidPattern.MatchString(v.BVID) && v.CommentOID == 0 && v.CommentType == 0
+		dynamic := v.AID < 0 && v.AID > -1<<63 && v.BVID == "动态 "+num(-v.AID) && v.CommentOID > 0 && (v.CommentType == 11 || v.CommentType == 17)
+		if !regular && !dynamic || len(v.Title) > 1000 || v.Expected < 0 {
 			return 0, errors.New("待扫描视频参数无效")
 		}
 		if _, e := tx.Exec("INSERT INTO videos VALUES(?,?,?,?,?,?) ON CONFLICT(aid) DO UPDATE SET bvid=excluded.bvid,title=excluded.title,mid=excluded.mid,published=excluded.published,expected=excluded.expected", v.AID, v.BVID, v.Title, v.MID, v.Published, v.Expected); e != nil {
 			return 0, e
 		}
+		if dynamic {
+			if _, e := tx.Exec("INSERT INTO dynamic_targets VALUES(?,?,?) ON CONFLICT(aid) DO UPDATE SET oid=excluded.oid,comment_type=excluded.comment_type WHERE NOT EXISTS(SELECT 1 FROM scan_tasks WHERE aid=excluded.aid AND status='running')", v.AID, v.CommentOID, v.CommentType); e != nil {
+				return 0, e
+			}
+		}
+		if origin == "manual" {
+			var completed int64
+			e := tx.QueryRow(`SELECT id FROM scan_tasks WHERE aid=? AND
+ (status='done' OR (status='removed' AND primary_done=1 AND coalesce((
+ SELECT detail LIKE CAST(scan_tasks.id AS TEXT)||' done %' FROM operation_logs
+ WHERE action='扫描结算' AND detail LIKE CAST(scan_tasks.id AS TEXT)||' %' ORDER BY id DESC LIMIT 1),0)))`, v.AID).Scan(&completed)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return 0, e
+			}
+			if completed != 0 {
+				for _, stmt := range []string{
+					"DELETE FROM scan_cursors WHERE task=?",
+					"DELETE FROM scan_threads WHERE task=?",
+					"UPDATE scan_tasks SET cursor='',primary_done=0,expected=0 WHERE id=?",
+				} {
+					if _, e = tx.Exec(stmt, completed); e != nil {
+						return 0, e
+					}
+				}
+			}
+		}
 		result, e := tx.Exec(`INSERT INTO scan_tasks(aid,status,updated,origin) VALUES(?,'queued',?,?)
 			ON CONFLICT(aid) DO UPDATE SET status='queued',error='',updated=excluded.updated,origin=excluded.origin
-			WHERE scan_tasks.status='removed' AND excluded.origin='manual'`, v.AID, now(), origin)
+			WHERE scan_tasks.status IN ('removed','done') AND excluded.origin='manual'`, v.AID, now(), origin)
 		if e != nil {
 			return 0, e
 		}
@@ -372,6 +547,51 @@ func queueVideos(tx *sql.Tx, videos []video, origin string) (int64, error) {
 	}
 	return added, nil
 }
+
+func (a *app) bulkScanTasks(ctx context.Context, op string) (int64, error) {
+	a.tasks.Lock()
+	defer a.tasks.Unlock()
+	var status, allowed string
+	switch op {
+	case "pause":
+		status, allowed = "paused", "('queued','running')"
+	case "resume":
+		status, allowed = "queued", "('paused','failed')"
+	case "clean":
+		status, allowed = "removed", "('queued','running','paused','failed')"
+	default:
+		return 0, errors.New("任务操作无效")
+	}
+	var changed int64
+	err := a.tx(ctx, func(tx *sql.Tx) error {
+		r, e := tx.Exec(`UPDATE scan_tasks SET status=?,updated=?,error='',
+ origin=CASE WHEN ?='queued' THEN 'manual' ELSE origin END WHERE status IN `+allowed, status, now(), status)
+		if e != nil {
+			return e
+		}
+		changed, e = r.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if op == "resume" {
+			if _, e = tx.Exec("DELETE FROM settings WHERE key='scan_alert'"); e != nil {
+				return e
+			}
+		}
+		if op == "pause" || op == "resume" {
+			if _, e = tx.Exec("INSERT OR REPLACE INTO settings VALUES('scan_hold',?)", op == "pause"); e != nil {
+				return e
+			}
+		}
+		return audit(tx, "批量更新扫描任务", fmt.Sprintf("%s，%d 项", op, changed))
+	})
+	if err == nil && op != "resume" {
+		for _, cancel := range a.active {
+			cancel()
+		}
+	}
+	return changed, err
+}
 func (a *app) taskState(ctx context.Context, id int64, pause bool) error {
 	op := "resume"
 	if pause {
@@ -381,6 +601,20 @@ func (a *app) taskState(ctx context.Context, id int64, pause bool) error {
 }
 
 func (a *app) updateScanTask(ctx context.Context, id int64, op string) error {
+	if op == "rescan" {
+		var existing video
+		err := a.reader.QueryRowContext(ctx, `SELECT v.aid,v.bvid,v.title,v.mid,v.published,v.expected,
+ coalesce(d.oid,0),coalesce(d.comment_type,0) FROM scan_tasks t JOIN videos v USING(aid)
+ LEFT JOIN dynamic_targets d ON d.aid=v.aid WHERE t.id=? AND t.status='done'`, id).
+			Scan(&existing.AID, &existing.BVID, &existing.Title, &existing.MID, &existing.Published, &existing.Expected, &existing.CommentOID, &existing.CommentType)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("只可从已完成列表重新扫描")
+		}
+		if err != nil {
+			return err
+		}
+		return a.queue(ctx, []video{existing})
+	}
 	a.tasks.Lock()
 	defer a.tasks.Unlock()
 	status, allowed := "queued", "('paused','failed')"
@@ -394,6 +628,17 @@ func (a *app) updateScanTask(ctx context.Context, id int64, op string) error {
 		return errors.New("任务操作无效")
 	}
 	if err := a.tx(ctx, func(tx *sql.Tx) error {
+		if op == "remove" {
+			for _, stmt := range []string{
+				"DELETE FROM scan_cursors WHERE task=(SELECT id FROM scan_tasks WHERE id=? AND status='done')",
+				"DELETE FROM scan_threads WHERE task=(SELECT id FROM scan_tasks WHERE id=? AND status='done')",
+				"UPDATE scan_tasks SET cursor='',primary_done=0,expected=0 WHERE id=? AND status='done'",
+			} {
+				if _, err := tx.Exec(stmt, id); err != nil {
+					return err
+				}
+			}
+		}
 		r, e := tx.Exec("UPDATE scan_tasks SET status=?,updated=?,error='',origin=CASE WHEN ?='queued' AND coalesce((SELECT value FROM settings WHERE key='rank_scan'),'0')='0' THEN 'manual' ELSE origin END WHERE id=? AND status IN "+allowed, status, now(), status, id)
 		if e != nil {
 			return e
@@ -404,6 +649,11 @@ func (a *app) updateScanTask(ctx context.Context, id int64, op string) error {
 		}
 		if n != 1 {
 			return errors.New("当前任务状态无法执行该操作")
+		}
+		if op == "resume" {
+			if _, e = tx.Exec("DELETE FROM settings WHERE key='scan_alert'"); e != nil {
+				return e
+			}
 		}
 		return audit(tx, "更新扫描任务", num(id)+" "+status)
 	}); err != nil {
@@ -421,7 +671,8 @@ func (a *app) dispatch(ctx context.Context) {
 	for len(a.active) < limit {
 		var id, aid int64
 		if a.db.QueryRow(`SELECT id,aid FROM scan_tasks WHERE status='queued' AND
-			(origin='manual' OR (SELECT value FROM settings WHERE key='rank_scan')='1')
+			(origin='manual' OR origin='tracking' AND coalesce((SELECT value FROM settings WHERE key='track_mode'),'')<>''
+			OR origin='ranking' AND (SELECT value FROM settings WHERE key='rank_scan')='1')
 			ORDER BY id LIMIT 1`).Scan(&id, &aid) != nil {
 			return
 		}
@@ -460,6 +711,9 @@ func (a *app) dispatch(ctx context.Context) {
 						return e
 					}
 					if e := stopRanking(tx, detail); e != nil {
+						return e
+					}
+					if _, e := tx.Exec("INSERT OR REPLACE INTO settings VALUES('scan_alert',?)", detail); e != nil {
 						return e
 					}
 					return audit(tx, "平台限制请求，暂停扫描队列", detail)

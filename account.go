@@ -286,6 +286,11 @@ func (a *app) changeRelationLocked(ctx context.Context, owner, mid int64, action
 		}
 	}
 	interval := a.interval(800)
+	ctx, release, err := a.b.reserve(ctx)
+	if err != nil {
+		return reject("关系操作已停止")
+	}
+	defer release()
 	attr, err := a.b.relation(ctx, c, interval, mid)
 	checkedAt := time.Now()
 	if err != nil {
@@ -481,7 +486,8 @@ func (a *app) pollQR(ctx context.Context) (string, error) {
 		return "expired", nil
 	}
 	var r struct {
-		Code *int `json:"code"`
+		Code         *int   `json:"code"`
+		RefreshToken string `json:"refresh_token"`
 	}
 	got, err := a.b.request(ctx, credential{}, a.interval(800), a.b.passport, "/x/passport-login/web/qrcode/poll", url.Values{"qrcode_key": {a.qr.key}}, nil, &r)
 	if err != nil {
@@ -502,17 +508,8 @@ func (a *app) pollQR(ctx context.Context) (string, error) {
 	default:
 		return "", apiError{*r.Code}
 	}
-	var c credential
-	for _, cookie := range got {
-		switch cookie.Name {
-		case "SESSDATA":
-			c.Session = cookie.Value
-		case "bili_jct":
-			c.CSRF = cookie.Value
-		case "DedeUserID":
-			c.UID = cookie.Value
-		}
-	}
+	c := credentialFromCookies(got)
+	c.RefreshToken = r.RefreshToken
 	a.qr = challenge{}
 	if c.Session == "" || c.CSRF == "" {
 		return "", errors.New("扫码成功但 B 站未返回完整会话")
@@ -528,8 +525,10 @@ func (a *app) pollQR(ctx context.Context) (string, error) {
 	if err = a.saveSession(ctx, n, c); err != nil {
 		return "", err
 	}
+	a.authEpoch.Add(1)
 	a.autoArmed.Store(false)
 	a.setFollowError("新会话正在等待完整关注同步")
+	a.cookieError.Store(nil)
 	a.expired.Store(false)
 	a.followFailures = 0
 	a.nextFollow = time.Time{}

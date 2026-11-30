@@ -66,7 +66,7 @@ func engineCatalog() []engineRule {
 			entries = append(entries, engineRule{p.id, p.label, p.pattern, p.weight})
 		}
 	}
-	return entries
+	return append(entries, extraCleanerRules()...)
 }
 
 func detectionVersion(q interface{ QueryRow(string, ...any) *sql.Row }) (int64, error) {
@@ -76,10 +76,14 @@ func detectionVersion(q interface{ QueryRow(string, ...any) *sql.Row }) (int64, 
 }
 
 func cleanerClass(score int) string {
+	return cleanerClassAt(score, cleanerThreshold)
+}
+
+func cleanerClassAt(score, threshold int) string {
 	switch {
-	case score >= cleanerThreshold:
+	case score >= threshold:
 		return likely
-	case score >= max(25, cleanerThreshold-25):
+	case score >= max(25, threshold-25):
 		return uncertain
 	default:
 		return "NO_EVIDENCE"
@@ -90,7 +94,11 @@ func cleanerEvidence(version int64, text string, score sourceScore) evidence {
 	if score.Signals == nil {
 		score.Signals = []scoreDetail{}
 	}
-	e := evidence{Class: cleanerClass(score.Score), Normalized: cleanerInvisible.Replace(text),
+	threshold := score.threshold
+	if threshold == 0 {
+		threshold = cleanerThreshold
+	}
+	e := evidence{Class: cleanerClassAt(score.Score, threshold), Normalized: cleanerInvisible.Replace(text),
 		Rules: []string{}, Keywords: []string{}, Version: version, Mode: cleanerMode, Offline: score}
 	slices.SortStableFunc(e.Offline.Signals, func(a, b scoreDetail) int { return b.Weight - a.Weight })
 	for _, sig := range e.Offline.Signals {

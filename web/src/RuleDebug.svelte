@@ -19,6 +19,10 @@
   let error = $state('');
   let notice = $state('');
   let model = $state('');
+  let provider = $state('ollama');
+  let address = $state('http://127.0.0.1:11434');
+  let models = $state<string[]>([]);
+  let modelLoading = $state(false);
   let modelResult = $state<ModelResult>();
   let storedID=$state('');
 
@@ -47,6 +51,13 @@
     });
   }
   onMount(()=>{
+    try {
+      const saved=JSON.parse(localStorage.getItem('biliguard-local-model') ?? '{}');
+      provider=saved.provider==='openai'?'openai':'ollama';
+      if (typeof saved.address==='string') address=saved.address;
+      if (typeof saved.model==='string') model=saved.model;
+    } catch { /* local browser storage is optional */ }
+    void refreshModels(false);
     if(initialID){storedID=initialID;void loadStored(initialID);}
   });
   async function loadFile(file: File | undefined) {
@@ -67,8 +78,21 @@
   async function runModel() {
     await handle(async () => {
       modelResult = undefined;
-      modelResult = await call<ModelResult>('detections/model-check',{model,text:sample.text});
+      modelResult = await call<ModelResult>('detections/model-check',{model,text:sample.text,provider,address});
+      saveModel();
     });
+  }
+  function saveModel(){
+    try{localStorage.setItem('biliguard-local-model',JSON.stringify({provider,address,model}))}catch{/* optional storage */}
+  }
+  async function refreshModels(showError=true){
+    modelLoading=true;
+    try{
+      models=await call<string[]>('detections/models',{provider,address});
+      if(!models.includes(model)) model=models[0]??'';
+      saveModel();
+    }catch(e){if(showError)error=e instanceof Error?e.message:String(e)}
+    finally{modelLoading=false}
   }
 </script>
 
@@ -111,8 +135,12 @@
 
   <div class="panel form">
     <h2>可选 AI 接入</h2>
-    <p>安装并启动本机 Ollama 后，输入已安装的模型名。模型只接收你主动提交的一条评论，返回人工复核建议。扫描与候选判定使用 Cleaner 离线规则。</p>
-    <label>Ollama 模型<input bind:value={model} placeholder="已安装的模型名称"></label>
+    <p>可在本机 Ollama 或兼容 OpenAI 的本机服务中选择模型。每次复核只提交当前这一条评论。</p>
+    <label>模型接口<select bind:value={provider} onchange={()=>{models=[];model='';void refreshModels(false)}}><option value="ollama">Ollama</option><option value="openai">OpenAI 兼容接口</option></select></label>
+    <label>本机地址<input bind:value={address} placeholder="http://127.0.0.1:11434"></label>
+    <button class="secondary" disabled={modelLoading} onclick={()=>refreshModels()}>刷新模型列表</button>
+    {#if models.length}<label>模型<select bind:value={model} onchange={saveModel}>{#each models as name}<option value={name}>{name}</option>{/each}</select></label>
+    {:else}<label>模型名称<input bind:value={model} placeholder="已安装的模型名称"></label>{/if}
     <button class="secondary" disabled={busy || mode !== 'single' || !sample.text.trim() || !model.trim()} onclick={runModel}>用本机模型复核</button>
     {#if modelResult}<div class="notice good"><strong>{labels[modelResult.verdict]}</strong><div>{modelResult.reason}</div></div>{/if}
   </div>

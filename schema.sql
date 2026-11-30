@@ -1,15 +1,23 @@
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS videos (aid INTEGER PRIMARY KEY, bvid TEXT NOT NULL, title TEXT NOT NULL, mid INTEGER NOT NULL, published INTEGER NOT NULL, expected INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS dynamic_targets (aid INTEGER PRIMARY KEY REFERENCES videos(aid),oid INTEGER NOT NULL,comment_type INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS users (mid INTEGER PRIMARY KEY, name TEXT NOT NULL, face TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS user_profiles (mid INTEGER PRIMARY KEY REFERENCES users(mid), signature TEXT NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS candidate_reviews (owner INTEGER NOT NULL,mid INTEGER NOT NULL,kind TEXT NOT NULL,reviewed INTEGER NOT NULL,PRIMARY KEY(owner,mid));
 CREATE TABLE IF NOT EXISTS comments (rpid INTEGER PRIMARY KEY, aid INTEGER NOT NULL REFERENCES videos(aid), mid INTEGER NOT NULL REFERENCES users(mid), root INTEGER NOT NULL, body TEXT NOT NULL, normalized TEXT NOT NULL, posted INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS comments_mid ON comments(mid,posted);
 CREATE INDEX IF NOT EXISTS comments_video ON comments(aid,root);
+CREATE INDEX IF NOT EXISTS comments_video_author ON comments(aid,mid,rpid DESC);
+CREATE INDEX IF NOT EXISTS users_name ON users(name);
+CREATE TABLE IF NOT EXISTS cleaner_callout_replies (
+ rpid INTEGER PRIMARY KEY REFERENCES comments(rpid),aid INTEGER NOT NULL, target_name TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cleaner_callout_video ON cleaner_callout_replies(aid,rpid);
 CREATE TABLE IF NOT EXISTS detection_rules (id INTEGER PRIMARY KEY, name TEXT NOT NULL, terms TEXT NOT NULL, class TEXT NOT NULL, enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS detection_results (rpid INTEGER PRIMARY KEY REFERENCES comments(rpid), class TEXT NOT NULL, rules TEXT NOT NULL, keywords TEXT NOT NULL, reason TEXT NOT NULL, detected INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS detection_versions (id INTEGER PRIMARY KEY, config TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS detection_rule_snapshots (version INTEGER PRIMARY KEY REFERENCES detection_versions(id), rules TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS detection_profiles (mid INTEGER PRIMARY KEY REFERENCES users(mid), level INTEGER, verify INTEGER, vip INTEGER);
+CREATE TABLE IF NOT EXISTS detection_avatars (mid INTEGER PRIMARY KEY REFERENCES users(mid),face TEXT NOT NULL,blue REAL,checked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS detection_fingerprints (rpid INTEGER PRIMARY KEY REFERENCES comments(rpid), exact INTEGER NOT NULL, normalized INTEGER NOT NULL, simhash INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS detection_meta (rpid INTEGER PRIMARY KEY REFERENCES comments(rpid), version INTEGER NOT NULL, mode TEXT NOT NULL, score INTEGER, filter_hit TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS detection_meta_version ON detection_meta(version,rpid);
