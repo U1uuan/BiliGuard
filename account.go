@@ -438,6 +438,11 @@ func (a *app) finishAction(id, owner, mid int64, attr int, status, detail string
 				return e
 			}
 		} else if attr == 0 || attr == 2 || attr == 6 {
+			if _, e := tx.Exec(`INSERT INTO users(mid,name,face)
+ SELECT mid,name,face FROM remote_blacklist WHERE owner=? AND mid=? AND trim(name)<>''
+ ON CONFLICT(mid) DO UPDATE SET name=excluded.name WHERE trim(users.name)=''`, owner, mid); e != nil {
+				return e
+			}
 			if _, e := tx.Exec("DELETE FROM remote_blacklist WHERE owner=? AND mid=?", owner, mid); e != nil {
 				return e
 			}

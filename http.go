@@ -183,6 +183,8 @@ func (a *app) handler(host string, static http.Handler) http.Handler {
 	bind("POST /api/relationships", a.relationships)
 	bind("POST /api/blacklist/retention", a.setBlacklistRetention)
 	bind("POST /api/protection", a.protection)
+	bind("POST /api/protection/batch", a.removeUnblockProtections)
+	bind("POST /api/protection/names", a.protectionNames)
 	bind("POST /api/settings", a.settings)
 	bind("POST /api/backup", func(w http.ResponseWriter, r *http.Request) error {
 		if e := a.backup(); e != nil {
@@ -341,6 +343,9 @@ func (a *app) accountSelection(w http.ResponseWriter, r *http.Request) error {
  LEFT JOIN blacklist_retention r ON r.owner=b.owner AND r.mid=b.mid
  WHERE b.owner=? AND (?=0 OR r.mid IS NOT NULL) ORDER BY b.since DESC,b.mid`
 		args = []any{n.MID, r.URL.Query().Get("retained") == "1"}
+	case "protection":
+		query = "SELECT CAST(mid AS TEXT) FROM unblock_protection WHERE owner=? AND until>? AND kind='unblock' ORDER BY mid"
+		args = []any{n.MID, now()}
 	default:
 		return errors.New("不支持全选该列表")
 	}
@@ -398,7 +403,11 @@ func (a *app) list(w http.ResponseWriter, r *http.Request) error {
 		query = "SELECT CAST(m.mid AS TEXT) mid,coalesce(u.name,'') name,m.note,m.created FROM manual_whitelist m LEFT JOIN users u USING(mid) WHERE m.owner=? ORDER BY m.created DESC,m.mid"
 		args = []any{owner}
 	case "protection":
-		query = "SELECT CAST(p.mid AS TEXT) mid,coalesce(u.name,'') name,p.kind,p.until FROM unblock_protection p LEFT JOIN users u USING(mid) WHERE p.owner=? AND p.until>? ORDER BY p.until,p.mid"
+		query = `SELECT CAST(p.mid AS TEXT) mid,coalesce(nullif(trim(u.name),''),nullif(trim(f.name),''),nullif(trim(b.name),''),'') name,p.kind,p.until
+ FROM unblock_protection p LEFT JOIN users u USING(mid)
+ LEFT JOIN follow_whitelist f ON f.owner=p.owner AND f.mid=p.mid
+ LEFT JOIN remote_blacklist b ON b.owner=p.owner AND b.mid=p.mid
+ WHERE p.owner=? AND p.until>? ORDER BY p.until,p.mid`
 		args = []any{owner, now()}
 	case "logs":
 		query = "SELECT id,action,detail,time FROM operation_logs ORDER BY id DESC"

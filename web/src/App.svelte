@@ -77,6 +77,7 @@
 
   const heading = $derived(groups.flatMap(group => group.items).find(item => item[0] === view)?.[1] ?? '概览');
   const selectedSet = $derived(new Set(selected));
+  const selectableList = $derived(view === 'black' || view === 'candidates' || view === 'protection');
   const shownScans = $derived(showCompletedScans ? rows : scans);
   const pageIDs = $derived(view === 'videos' ? videos.map(video => video.aid)
     : rows.filter(row => canSelectAccount(row)).map(row => String(row.mid)));
@@ -109,8 +110,14 @@
   }
   async function refreshDashboard() {
     const next = await api<Dashboard>('dashboard');
-    if (dash?.account.mid !== next.account.mid && (view === 'candidates' || view === 'black')) selected = [];
+    const changed = !!dash && dash.account.mid !== next.account.mid;
+    if (changed && selectableList) selected = [];
     dash = next;
+    if (changed && view === 'protection') {
+      rows = [];
+      page = 0;
+      await load();
+    }
   }
   async function load() {
     const version = ++routeVersion;
@@ -122,6 +129,7 @@
       const next = await api<Row[]>('scans/completed?page=' + page);
       if (version === routeVersion) rows = next;
     } else if (['detections','candidates','black','follow','manual','protection','logs'].includes(current)) {
+      if (current === 'protection' && !dash) await refreshDashboard();
       const query = new URLSearchParams({ page: String(page), mid: filter });
       if (current === 'detections') {
         query.set('verdict', detectionVerdict);
@@ -132,11 +140,26 @@
       if (current === 'black' && retainedOnly) query.set('retained','1');
       const next = await api<Row[]>('list/' + (current === 'logs' ? logKind : current) + '?' + query);
       if (version === routeVersion) {
-        if (current === 'candidates' && !next.length && page > 0) {
+        if ((current === 'candidates' || current === 'protection') && !next.length && page > 0) {
           page = 0;
           await load();
-        } else rows = next;
+        } else {
+          rows = next;
+          if (current === 'protection' && dash?.account.logged) void loadProtectionNames(next, version, dash.account.mid);
+        }
       }
+    }
+  }
+  async function loadProtectionNames(data: Row[], version: number, owner: string) {
+    const mids = [...new Set(data.filter(row => !row.name).map(row => String(row.mid)))];
+    if (!mids.length) return;
+    try {
+      const names = await api<Record<string,string>>('protection/names', {owner, mids});
+      if (version === routeVersion && dash?.account.mid === owner) {
+        rows = rows.map(row => row.name || !names[String(row.mid)] ? row : {...row, name:names[String(row.mid)]});
+      }
+    } catch (e) {
+      if (version === routeVersion && dash?.account.mid === owner) report(e);
     }
   }
   async function loadReasons() {
@@ -212,7 +235,8 @@
     selected = selected.includes(id) ? selected.filter(s => s !== id) : [...selected, id];
   }
   function canSelectAccount(row: Row) {
-    return view === 'black' || (view === 'candidates' && String(row.mid) !== dash?.account.mid
+    return view === 'black' || (view === 'protection' && row.kind === 'unblock') ||
+      (view === 'candidates' && String(row.mid) !== dash?.account.mid
       && !row.followed && !row.manual && !row.protected);
   }
   function togglePageSelection(checked: boolean) {
@@ -280,8 +304,22 @@
     await act(async () => {
       await api('protection', { mid: mid.trim(), kind, add, note: add ? note : '' });
       if (add) { manualMID = ''; note = ''; }
+      if (!add && kind === 'unblock') selected = selected.filter(id => id !== mid);
       await load();
       await refreshDashboard();
+    });
+  }
+  async function removeSelectedProtections() {
+    const owner = dash?.account.mid;
+    const mids = [...selected];
+    if (!owner || !mids.length || !window.confirm('解除所选 ' + mids.length + ' 个账号的取消拉黑保护？')) return;
+    await act(async () => {
+      const result = await api<{removed:number}>('protection/batch', {owner,mids,confirm:true});
+      if (view === 'protection') {
+        selected = [];
+        await load();
+        notice = '已解除 ' + result.removed + ' 项取消拉黑保护。';
+      }
     });
   }
   async function setBlacklistRetention(row: Row) {
@@ -553,6 +591,12 @@
         {#if view === 'manual'}<form class="panel toolbar" onsubmit={(e) => {e.preventDefault(); void changeProtection(manualMID,'manual',true);}}>
           <input aria-label="账号 MID" placeholder="账号 MID" inputmode="numeric" pattern="[0-9]+" required bind:value={manualMID}><input aria-label="备注" placeholder="备注（可选）" bind:value={note}><button class="primary" disabled={busy || !dash?.account.logged}>加入白名单</button>
         </form>{/if}
+        {#if view === 'protection'}<div class="panel toolbar">
+          <span class="grow">批量选择适用于取消拉黑豁免。</span>
+          <button class="secondary" disabled={busy || !dash?.account.logged} onclick={selectAllAccounts}>全选所有页的取消拉黑保护</button>
+          <button class="secondary" disabled={busy || !selected.length} onclick={() => {selected = []}}>清空选择</button>
+          <button class="danger" disabled={busy || !selected.length || !dash?.account.logged} onclick={removeSelectedProtections}>解除所选保护（{selected.length}）</button>
+        </div>{/if}
         {#if view === 'black' || view === 'candidates'}<div class="panel toolbar">
           {#if view === 'black'}<button class="secondary" disabled={busy || !dash?.account.logged} onclick={() => sync('black')}>同步 B 站黑名单</button><label class="check grow"><input type="checkbox" bind:checked={protect}>取消拉黑后加入豁免</label>
             <label class="check"><input type="checkbox" bind:checked={retainedOnly} disabled={busy} onchange={() => {page = 0; selected = []; rows = []; void load().catch(report)}}>仅看保留拉黑</label>
@@ -616,7 +660,7 @@
           {#if view === 'detections'}<th>视频与评论</th><th>账号</th><th>分类</th><th>理由与证据</th><th>拉黑状态</th>
           {:else if view === 'logs'}<th>时间</th><th>操作</th><th>详情</th>{#if logKind === 'actions'}<th>处理</th>{/if}
           {:else}
-            {#if view === 'black' || view === 'candidates'}<th><label class="check"><input type="checkbox" checked={allPageSelected} indeterminate={somePageSelected && !allPageSelected} disabled={busy || !pageIDs.length} onchange={(e) => togglePageSelection(e.currentTarget.checked)}>全选本页</label></th>{/if}
+            {#if selectableList}<th><label class="check"><input type="checkbox" checked={allPageSelected} indeterminate={somePageSelected && !allPageSelected} disabled={busy || !pageIDs.length} onchange={(e) => togglePageSelection(e.currentTarget.checked)}>全选本页</label></th>{/if}
             <th>账号</th><th>{view === 'candidates' ? '证据' : view === 'follow' ? '关注时间' : view === 'black' ? '时间与来源' : view === 'manual' ? '备注' : '保护来源'}</th><th>状态或操作</th>
           {/if}
           </tr></thead>
@@ -637,8 +681,8 @@
             <td>{date(r.time)}</td><td>{statusLabel(r.action)}{#if r.mid}<small>MID {r.mid} · {statusLabel(r.status)}</small>{/if}</td><td>{r.detail}</td>
             {#if logKind === 'actions'}<td>{#if ['unknown','failed','pending'].includes(String(r.status))}<button class="secondary" disabled={busy} onclick={() => applyRelation(r.action === 'block' ? 'block' : 'unblock',[String(r.mid)])}>核验或重试</button>{/if}</td>{/if}
           {:else}
-            {#if view === 'black' || view === 'candidates'}<td><input type="checkbox" aria-label={'选择账号 ' + r.mid} disabled={busy || !canSelectAccount(r)} checked={selectedSet.has(String(r.mid)) && canSelectAccount(r)} onchange={() => select(String(r.mid))}></td>{/if}
-            <td><div class="user">{#if r.face}<img class="avatar" src={String(r.face)} alt="" loading="lazy">{/if}<div>{r.name || 'MID ' + r.mid}<small>{r.mid}</small></div></div></td>
+            {#if selectableList}<td><input type="checkbox" aria-label={'选择账号 ' + r.mid} disabled={busy || !canSelectAccount(r)} checked={selectedSet.has(String(r.mid)) && canSelectAccount(r)} onchange={() => select(String(r.mid))}></td>{/if}
+            <td><div class="user">{#if r.face}<img class="avatar" src={String(r.face)} alt="" loading="lazy">{/if}<div>{r.name || (view === 'protection' ? '用户名未获取' : 'MID ' + r.mid)}<small>{view === 'protection' ? 'UID ' : ''}{r.mid}</small></div></div></td>
             {#if view === 'candidates'}
               <td><button class="link" onclick={() => navigate('detections',String(r.mid))}>{r.hits} 条评论 · {r.videos} 个视频</button></td>
               <td><span class="chip" class:safe={!!(r.followed || r.manual || r.protected)}>{r.followed ? '已关注' : r.manual ? '手动白名单' : r.protected ? '保护中' : '待处理'}</span>
