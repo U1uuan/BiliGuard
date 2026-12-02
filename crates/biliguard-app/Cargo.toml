@@ -1,0 +1,19 @@
+[package]
+name = "biliguard-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+biliguard-contract.workspace = true
+biliguard-core.workspace = true
+biliguard-ui.workspace = true
+rfd.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
+[dev-dependencies]
+rusqlite.workspace = true

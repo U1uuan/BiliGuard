@@ -1,0 +1,9 @@
+[package]
+name = "biliguard-contract"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true

@@ -15,3 +15,8 @@ session.key
 .env
 .env.*
 
+
+# Rust 构建、便携程序和本地验收材料
+target/
+/BiliGuard-Rust.exe
+/artifacts/

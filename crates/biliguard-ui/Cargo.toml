@@ -1,0 +1,21 @@
+[package]
+name = "biliguard-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+biliguard-contract.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+image.workspace = true
+open.workspace = true
+qrcode.workspace = true
+rfd.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tray-icon.workspace = true
+windows-sys.workspace = true
